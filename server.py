@@ -214,4 +214,4 @@ def api_apply(payload: dict):
     except Exception as e: raise HTTPException(status_code=400, detail=str(e))
 
 # Mount the MCP transport under the same bearer-token protection.
-app.mount("/mcp", mcp.http_app())
+app.mount("/mcp", mcp.http_app(path="/"))
