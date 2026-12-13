@@ -1,0 +1,74 @@
+{
+  "channel_id": "UCcVTqiJwpRyEkHDGUTv0hhg",
+  "status": "approved_preview_assignments_pending_playlist_id_verification_and_dry_run",
+  "policy": {
+    "preserve_existing_memberships": true,
+    "remove_or_delete": false,
+    "edit_video_metadata": false,
+    "create_duplicate_playlists": false,
+    "unassigned_video_ids": [
+      "kXWXCtpCKM0"
+    ]
+  },
+  "playlists": {
+    "Mallanna & Friends": [
+      "TGAcOeOIff4",
+      "enYOMl2SaGg",
+      "gH77zOfISgc",
+      "hl9gpC7IW_g",
+      "QS6VCP60ghY",
+      "etAWHRus1Yk",
+      "m-4AOFEApZs",
+      "mrqM9BBVyGI",
+      "mvjQq0IirC0",
+      "YWSRmj6674Q",
+      "wXSXZFso4YI",
+      "CDWG6sZL2qU",
+      "xwHzubQPzlY",
+      "yHt-Nf9SZ34",
+      "JVkGQvDzfdc",
+      "IoP2wAbAvIo"
+    ],
+    "ASAI Hyderabad Diaries": [
+      "tEqYF3efJIc",
+      "LOQtdulMB40",
+      "Do5zLweR2J4",
+      "Vxmy6WcglkE",
+      "XUZB8BrFmO4",
+      "fcJU3q6Gq8s",
+      "OR3joMu-Uq4",
+      "OZmL0_qc5-Q",
+      "KxhZKMu_h28",
+      "25q1q9IWZ5s",
+      "TwPcLMAJWAE",
+      "AIlKobRZMx0",
+      "PduYjixdhJc",
+      "CrxnSvglvPo",
+      "wVETcqeIJpk",
+      "afoDlBCsKPA",
+      "S-egiwxtP18",
+      "nERzjw_0oSQ",
+      "_RSMOwn9ISg",
+      "u1Nyqv52Jc4",
+      "R2FUW-Ke4oE",
+      "maOUH2OJF5Q",
+      "Ikp7xPrD78M",
+      "-F335o3bgxQ",
+      "8PQPSu609Jw",
+      "NS5vqB2QU6k",
+      "XqAgcTHGirg"
+    ],
+    "ASAI Music & Poetry": [
+      "EFa9oMPQjAs",
+      "BsjvBdc2RWc",
+      "Pp7-KaPnqmo",
+      "brnIwakTTgM"
+    ],
+    "ASAI Science Lab": [
+      "q910VDy6yBI"
+    ],
+    "Goodwill Economics": [
+      "-Vsmz6lHaXk"
+    ]
+  }
+}
