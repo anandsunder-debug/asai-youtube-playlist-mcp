@@ -1,29 +1,33 @@
 # ASAI YouTube Playlist Manager
 
-A remote MCP server for safely managing playlists on the ASAI YouTube channel through the YouTube Data API v3.
+A mobile-friendly dashboard and remote MCP server for the ASAI YouTube channel.
+
+## Dashboard deployment
+1. Deploy this repository as a Render Blueprint.
+2. In Render → Environment, keep the existing Google OAuth values and add `ADMIN_TOKEN` as a long, random secret (at least 32 random bytes). Do not put it in GitHub or share it in chat.
+3. Wait for the service to redeploy.
+4. Open `https://asai-youtube-playlist-mcp.onrender.com/dashboard` on your phone.
+5. Paste the ADMIN_TOKEN into the dashboard and select **Connect & preview**.
+6. Review playlist matches and duplicates. Only after review, tick the approval checkbox and select **Apply approved additions**.
+
+The dashboard recomputes the preview immediately before applying and checks membership again before each insert. It uses existing playlists by exact title; if a playlist is missing or ambiguous, it stops rather than creating one.
+
+## MCP endpoint
+The MCP transport is mounted at `/mcp` and protected by the same bearer token. Configure an MCP client with endpoint `https://asai-youtube-playlist-mcp.onrender.com/mcp` and bearer-token authentication where supported.
 
 ## Safety
-- Verifies the authenticated channel ID before any operation.
-- Read tools list playlists, list playlist items, and check duplicate membership.
-- Playlist creation and video additions require explicit `confirm=true`.
-- No tools for deleting playlists, removing videos, or editing existing video metadata.
-- Batch additions are dry-run by default.
+- Verifies the authenticated YouTube channel ID before reads or writes.
+- Dashboard preview is read-only.
+- Writes require an explicit confirmation click.
+- Duplicate membership is checked before each addition.
+- No tools or routes remove videos, delete playlists, create playlists, or edit video metadata.
+- The unassigned video `kXWXCtpCKM0` is left untouched.
+- Existing memberships are preserved.
+- Google OAuth secrets and ADMIN_TOKEN belong only in Render environment variables.
 
-## Deploy on Render
-1. Push this repository to GitHub.
-2. In Render, choose **New + → Blueprint** and select this repository.
-3. Deploy the service from `render.yaml`.
-4. Add the Google OAuth environment variables in Render's dashboard; never commit secrets.
-
-## Google OAuth environment variables
+## Environment variables
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
 - `GOOGLE_REFRESH_TOKEN`
-- `EXPECTED_CHANNEL_ID` (defaults to the ASAI channel ID)
-
-The Google account used for OAuth must manage the intended YouTube channel. Verify the channel with the `verify_channel` tool before using any write operation.
-
-## Local run
-Install dependencies from `requirements.txt`, set the environment variables, then run `python server.py`.
-
-This is a starter implementation. Test OAuth, deployment, and read-only operations before enabling playlist writes.
+- `ADMIN_TOKEN` (new dashboard and MCP bearer secret)
+- `EXPECTED_CHANNEL_ID`
