@@ -2,164 +2,226 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import networkx as nx
-import plotly.express as px
 import plotly.graph_objects as go
+import plotly.express as px
+from pathlib import Path
 
-st.set_page_config(page_title="ASAI–IRISSA Resilience Engine", layout="wide")
+st.set_page_config(page_title="ASAI | Network Resilience Observatory", page_icon="🕸️", layout="wide")
 PILLARS = ["Mallanna & Friends","Hyderabad Diaries","Stories of Bharat","Anbin Kanakku Puththagam","Music & Poetry","Science Lab","Goodwill Economics"]
-st.title("ASAI–IRISSA Resilience Engine")
-st.caption("Channel resilience • content graph • concentration • stress testing")
-st.info("Prototype: demo data are illustrative. Upload a YouTube Analytics CSV for channel-specific analysis; no live YouTube connection is assumed.")
-demo = pd.DataFrame([
-["v001","Crow Biryani","Mallanna & Friends",103613,510,37,"Shorts feed"],
-["v002","Double Masala Biryani","Mallanna & Friends",51268,265,32,"Shorts feed"],
-["v003","Natukodi Pulusu","Mallanna & Friends",33756,171,9,"Shorts feed"],
-["v004","Hyderabad Street Story","Hyderabad Diaries",18500,210,8,"Shorts feed"],
-["v005","Charminar History","Stories of Bharat",9200,340,5,"YouTube Search"],
-["v006","Tamil Literary Thought","Anbin Kanakku Puththagam",6100,280,4,"YouTube Search"],
-["v007","Original Song","Music & Poetry",8700,390,6,"Shorts feed"],
-["v008","SRE Explained","Science Lab",4200,190,3,"Channel pages"],
-["v009","Goodwill Economics Intro","Goodwill Economics",1800,95,2,"YouTube Search"]],
-columns=["video_id","title","pillar","views","watch_time_minutes","subscribers_gained","traffic_source"])
+BASE = Path(__file__).parent
+st.title("ASAI Network Resilience Observatory")
+st.caption("ASAI content universe • graph topology • audience distribution • structural stress testing")
+st.info("Analytics baseline: 21 Sep–19 Dec 2026. Graph edges between videos and pillars are editorial mappings; traffic-source totals are channel-level observations, not inferred video-to-source links.")
+
+@st.cache_data
+def load_baseline():
+    p=BASE/"asai_irissa_baseline_90d.csv"
+    return pd.read_csv(p) if p.exists() else pd.DataFrame()
+
+# Current 90-day top-video report; all six are Mallanna-led episodes, mapped to flagship pillar.
+top_videos = pd.DataFrame([
+ ["mrqM9BBVyGI","Mallanna Kaki Biryani","Mallanna & Friends",103634,43060,37],
+ ["gH77zOfISgc","Double Masala Biryani","Mallanna & Friends",51334,20813,32],
+ ["YWSRmj6674Q","Teda Biryani","Mallanna & Friends",38822,16552,11],
+ ["fYyIiTCtU_U","Matcha transformation","Mallanna & Friends",38262,13137,6],
+ ["4-tIcVlZ8R4","Mallanna OG spicy-food dance","Mallanna & Friends",37384,16729,17],
+ ["hl9gpC7IW_g","Natukodi Pulusu","Mallanna & Friends",33787,14554,9],
+],columns=["video_id","title","pillar","views","engaged_views","subscribers_gained"])
+traffic_default = pd.DataFrame([
+ ["Shorts feed",355268],["YouTube Search",16072],["Channel pages",8672],["External",925],
+ ["Notifications",781],["Other YouTube pages",330],["Sound page",131],["Playlists",155],
+ ["Hashtags",71],["Subscriber",234],["Other / unknown",157]
+],columns=["source","views"])
+
 with st.sidebar:
-    f=st.file_uploader("Upload video-level analytics CSV",type=["csv"])
-    daily_file=st.file_uploader("Upload daily analytics CSV",type=["csv"])
-    use_demo=st.toggle("Use illustrative demo data",value=f is None)
-if f:
-    try: df=pd.read_csv(f); mode="Uploaded analytics"
-    except Exception as e: st.error(str(e)); st.stop()
-elif use_demo: df=demo.copy(); mode="Illustrative demo"
-else: st.warning("Upload a CSV or enable demo data."); st.stop()
-required=["video_id","pillar","views"]
-missing=[c for c in required if c not in df]
-if missing: st.error("Missing required columns: "+", ".join(missing)); st.stop()
-for c in ["title","watch_time_minutes","subscribers_gained","traffic_source","returning_viewers"]:
-    if c not in df: df[c]="" if c in ["title","traffic_source"] else 0
-for c in ["views","watch_time_minutes","subscribers_gained","returning_viewers"]:
-    df[c]=pd.to_numeric(df[c],errors="coerce").fillna(0).clip(lower=0)
-df["pillar"]=df.pillar.fillna("Needs review").astype(str)
-df["traffic_source"]=df.traffic_source.replace("","Unknown").fillna("Unknown").astype(str)
-df["title"]=df.title.fillna(df.video_id).astype(str)
-total=float(df.views.sum()); pv=df.groupby("pillar").views.sum().sort_values(ascending=False)
-shares=pv/total if total else pv*0; p=shares[shares>0].values
-entropy=float(-(p*np.log(p)).sum()/np.log(len(PILLARS))) if len(p)>1 else 0.0
-hhi=float((shares**2).sum()); top3=float(df.nlargest(3,"views").views.sum()/total) if total else 0
-traffic=df.groupby("traffic_source").views.sum().sort_values(ascending=False); ts=traffic/total if total else traffic*0
-subs=float(df.subscribers_gained.sum()); watch=float(df.watch_time_minutes.sum()/60)
-a,b,c,d,e=st.columns(5)
-a.metric("Views",f"{total:,.0f}"); b.metric("Watch hours",f"{watch:,.1f}"); c.metric("Subscribers gained",f"{subs:,.0f}"); d.metric("Top-3 video share",f"{top3:.1%}"); e.metric("Pillar entropy",f"{entropy:.2f}")
-st.caption(f"Data: {mode} · {len(df)} rows")
-l,r=st.columns(2)
-with l: st.plotly_chart(px.bar(pv.reset_index(name="views"),x="pillar",y="views",title="Views by content pillar"),use_container_width=True)
-with r: st.plotly_chart(px.pie(names=traffic.index,values=traffic.values,title="Traffic-source mix"),use_container_width=True)
-m1,m2,m3,m4=st.columns(4)
-m1.metric("Pillar HHI",f"{hhi:.3f}"); m2.metric("Largest traffic source",f"{ts.max() if len(ts) else 0:.1%}"); m3.metric("Subscribers / 1,000 views",f"{subs/total*1000 if total else 0:.2f}"); m4.metric("Watch time",f"{watch:.1f} h")
-st.subheader("Channel structure graph")
-G=nx.Graph()
-for pillar,v in pv.items(): G.add_node(pillar,kind="pillar",weight=float(v))
-for _,row in df.iterrows():
-    vid=str(row.video_id); G.add_node(vid,kind="video",weight=float(row.views),title=row.title); G.add_edge(row.pillar,vid)
-for source,v in traffic.items():
-    n="Traffic: "+str(source); G.add_node(n,kind="traffic",weight=float(v))
-    for pillar in pv.index: G.add_edge(n,pillar)
-pos=nx.spring_layout(G,seed=7); ex=[]; ey=[]
-for u,v in G.edges: ex += [pos[u][0],pos[v][0],None]; ey += [pos[u][1],pos[v][1],None]
-edge=go.Scatter(x=ex,y=ey,mode="lines",hoverinfo="none",line=dict(width=.8))
-nodes=list(G.nodes); labels=[G.nodes[n].get("title",n) for n in nodes]
-colors=[{"pillar":0,"video":1,"traffic":2}[G.nodes[n]["kind"]] for n in nodes]
-sizes=[10+8*np.log1p(G.nodes[n]["weight"])/max(np.log1p(max(total,1)),1) for n in nodes]
-node=go.Scatter(x=[pos[n][0] for n in nodes],y=[pos[n][1] for n in nodes],mode="markers+text",text=labels,textposition="top center",hovertext=labels,hoverinfo="text",marker=dict(size=sizes,color=colors,colorscale="Viridis",showscale=False))
-fig=go.Figure([edge,node]); fig.update_layout(height=500,showlegend=False,xaxis_visible=False,yaxis_visible=False); st.plotly_chart(fig,use_container_width=True)
-st.subheader("Stress-test simulator")
-scenarios={"Mallanna & Friends views fall 50%":("pillar","Mallanna & Friends",.5),"Shorts-feed views fall 40%":("traffic","Shorts feed",.6),"Largest pillar falls 50%":("pillar",str(pv.index[0]) if len(pv) else "",.5),"Publishing interruption proxy (all views −25%)":("all","",.75),"Subscriber conversion falls 30%":("conversion","",.7)}
-choice=st.selectbox("Select a scenario",list(scenarios)); kind,key,factor=scenarios[choice]; sim=df.copy()
-sim["views"] = pd.to_numeric(sim["views"], errors="coerce").fillna(0).astype("float64")
-if kind=="pillar": sim.loc[sim.pillar==key,"views"]*=factor
-elif kind=="traffic": sim.loc[sim.traffic_source==key,"views"]*=factor
-elif kind=="all": sim["views"]*=factor
-ret=float(sim.views.sum()/total) if total else 0
-x,y=st.columns(2); x.metric("Retained views",f"{ret:.1%}",delta=f"{(ret-1)*100:.1f}% vs baseline"); y.metric("Scenario views",f"{sim.views.sum():,.0f}")
-if kind=="conversion": st.info(f"Subscriber conversion proxy: {subs/total*1000*factor if total else 0:.2f} per 1,000 views; view total unchanged.")
-else: st.progress(min(max(ret,0),1))
-st.subheader("Resilience recommendations")
-recs=[]
-if top3>.4: recs.append("Reduce hit dependence: build recurring formats around additional characters and series.")
-if len(ts) and ts.max()>.8: recs.append("Diversify discovery through search, playlists, community traffic and cross-pillar journeys.")
-if entropy<.7: recs.append("Broaden pillar contribution without weakening Mallanna as the acquisition engine.")
-if total and subs/total*1000<1: recs.append("Improve subscriber conversion with series naming, a clear subscribe promise and pinned next-episode links.")
-if not recs: recs=["Maintain the current mix and validate with returning-viewer and daily time-series data."]
-for rec in recs: st.markdown("- "+rec)
+    st.header("Data controls")
+    video_file=st.file_uploader("Video-level analytics CSV",type="csv",help="Required: video_id, title, pillar, views. Optional: engaged_views, subscribers_gained.")
+    traffic_file=st.file_uploader("Traffic-source CSV",type="csv",help="Required: source, views.")
+    daily_file=st.file_uploader("Daily analytics CSV",type="csv",help="Required: date or day, views, engagedViews, subscribersGained.")
+    st.caption("CSV uploads are processed in this session only; no data is sent to YouTube.")
+    st.divider()
+    st.markdown("**Pillar taxonomy**")
+    st.caption("Seven editorial pillars. Unclassified videos should be reviewed rather than force-assigned.")
 
-st.subheader("Six-state IRISSA measurement")
-st.caption("Daily export columns: date, views, engagedViews, estimatedMinutesWatched, subscribersGained. Returning viewers and daily traffic-source breadth are optional.")
-if daily_file:
-    try:
-        daily=pd.read_csv(daily_file)
-        daily["date"]=pd.to_datetime(daily["date"],errors="coerce")
-        for col in ["views","engagedViews","estimatedMinutesWatched","subscribersGained","returningViewers","trafficSourceCount"]:
-            if col not in daily: daily[col]=np.nan
-            daily[col]=pd.to_numeric(daily[col],errors="coerce")
-        daily=daily.dropna(subset=["date"]).sort_values("date")
-        daily["engagement_proxy"]=daily.engagedViews/daily.views.replace(0,np.nan)
-        daily["conversion_per_1k"]=daily.subscribersGained/daily.views.replace(0,np.nan)*1000
-        daily["reach_log"]=np.log1p(daily.views.clip(lower=0))
-        daily["adaptability_proxy"]=daily.reach_log.rolling(7,min_periods=3).std()
-        st.metric("Engaged-view ratio",f"{daily.engagedViews.sum()/daily.views.sum():.1%}" if daily.views.sum() else "n/a")
-        st.metric("Subscribers gained / 1,000 views",f"{daily.subscribersGained.sum()/daily.views.sum()*1000:.3f}" if daily.views.sum() else "n/a")
-        st.metric("Daily records",len(daily))
-        state_cols=["reach_log","engagement_proxy","conversion_per_1k","adaptability_proxy"]
-        if daily.trafficSourceCount.notna().sum()>=8: state_cols.append("trafficSourceCount")
-        else: st.warning("Dynamic distribution diversity unavailable: provide daily trafficSourceCount.")
-        if daily.returningViewers.notna().sum()>=8: state_cols.append("returningViewers")
-        else: st.warning("Returning-audience strength unavailable: provide daily returningViewers.")
-        if len(daily)>=16:
-            X=daily[state_cols].replace([np.inf,-np.inf],np.nan).interpolate(limit_direction="both").fillna(0).to_numpy(dtype=float)
-            Z=(X-X.mean(0))/np.maximum(X.std(0),1e-8)
-            J=np.linalg.lstsq(Z[:-1],Z[1:],rcond=None)[0].T
-            rho=float(np.max(np.abs(np.linalg.eigvals(J))))
-            st.metric("Exploratory spectral-radius proxy",f"{rho:.3f}")
-            st.caption(f"{len(state_cols)} available dimensions; {len(daily)} dated observations. Exploratory only, not a validated causal IRISSA score.")
-        else: st.warning("At least 16 daily records are required for an exploratory Jacobian estimate.")
-        st.line_chart(daily.set_index("date")[["views","engagedViews"]])
-    except Exception as err: st.error(f"Daily analytics could not be processed: {err}")
+if video_file:
+    videos=pd.read_csv(video_file)
+    required={"video_id","title","pillar","views"}
+    if not required.issubset(videos.columns):
+        st.error("Video CSV needs: video_id, title, pillar, views."); st.stop()
+    for c in ["engaged_views","subscribers_gained"]:
+        if c not in videos: videos[c]=0
+    videos["views"]=pd.to_numeric(videos.views,errors="coerce").fillna(0).clip(lower=0)
+    videos["engaged_views"]=pd.to_numeric(videos.engaged_views,errors="coerce").fillna(0).clip(lower=0)
+    videos["subscribers_gained"]=pd.to_numeric(videos.subscribers_gained,errors="coerce").fillna(0).clip(lower=0)
+    video_mode="Uploaded video-level analytics"
 else:
-    try:
-        daily=pd.read_csv("asai_irissa_baseline_90d.csv")
-        st.info("Loaded the connected channel's latest 90-day YouTube analytics baseline.")
-        daily["date"]=pd.to_datetime(daily["day"],errors="coerce")
-        daily["engagement_proxy"]=daily["engagedViews"]/daily["views"].replace(0,np.nan)
-        daily["conversion_per_1k"]=daily["subscribersGained"]/daily["views"].replace(0,np.nan)*1000
-        daily["reach_log"]=np.log1p(daily["views"].clip(lower=0))
-        daily["adaptability_proxy"]=daily["reach_log"].rolling(7,min_periods=3).std()
-        st.metric("Baseline views",f"{daily.views.sum():,.0f}")
-        st.metric("Engaged-view ratio",f"{daily.engagedViews.sum()/daily.views.sum():.1%}" if daily.views.sum() else "n/a")
-        st.metric("Subscribers gained / 1,000 views",f"{daily.subscribersGained.sum()/daily.views.sum()*1000:.3f}" if daily.views.sum() else "n/a")
-        st.caption(f"{len(daily)} returned daily records across the 90-day period; missing dates are not treated as observed zeroes.")
-        state_cols=["reach_log","engagement_proxy","conversion_per_1k","adaptability_proxy"]
-        model_daily=daily.dropna(subset=state_cols).copy()
-        if len(model_daily)>=16:
-            X=model_daily[state_cols].replace([np.inf,-np.inf],np.nan).interpolate(limit_direction="both").fillna(0).to_numpy(dtype=float)
+    videos=top_videos.copy()
+    video_mode="90-day top-video sample (6 videos only)"
+
+if traffic_file:
+    traffic=pd.read_csv(traffic_file)
+    if not {"source","views"}.issubset(traffic.columns):
+        st.error("Traffic CSV needs: source, views."); st.stop()
+    traffic["views"]=pd.to_numeric(traffic.views,errors="coerce").fillna(0).clip(lower=0)
+    traffic_mode="Uploaded traffic report"
+else:
+    traffic=traffic_default.copy()
+    traffic_mode="90-day channel traffic report"
+
+daily=load_baseline()
+if daily_file:
+    daily=pd.read_csv(daily_file)
+    if "date" not in daily and "day" in daily: daily=daily.rename(columns={"day":"date"})
+    daily_mode="Uploaded daily report"
+else: daily_mode="Stored 90-day daily baseline"
+
+# Clean values
+videos["pillar"]=videos.pillar.fillna("Needs review").astype(str)
+videos["title"]=videos.title.fillna(videos.video_id).astype(str)
+traffic["source"]=traffic.source.fillna("Unknown").astype(str)
+traffic["views"]=pd.to_numeric(traffic.views,errors="coerce").fillna(0)
+total=float(traffic.views.sum())
+video_total=float(videos.views.sum())
+engaged=float(videos.engaged_views.sum())
+subs=float(videos.subscribers_gained.sum())
+pillar_views=videos.groupby("pillar").views.sum().sort_values(ascending=False)
+pillar_shares=pillar_views/pillar_views.sum() if pillar_views.sum() else pillar_views
+positive=pillar_shares[pillar_shares>0]
+entropy=float(-(positive*np.log(positive)).sum()/np.log(7)) if len(positive)>1 else 0.0
+hhi=float((pillar_shares**2).sum()) if len(pillar_shares) else 0.0
+top3=float(videos.nlargest(3,"views").views.sum()/videos.views.sum()) if videos.views.sum() else 0
+traffic_share=traffic.views/total if total else traffic.views*0
+largest_traffic=float(traffic_share.max()) if len(traffic_share) else 0
+shorts_share=float(traffic.loc[traffic.source.str.contains("shorts",case=False),"views"].sum()/total) if total else 0
+
+# KPI cards
+k1,k2,k3,k4,k5=st.columns(5)
+k1.metric("90-day channel views",f"{total:,.0f}")
+k2.metric("Engaged views (daily report)",f"{int(daily['engagedViews'].sum()):,}" if "engagedViews" in daily else "n/a")
+k3.metric("Net subscribers", "+154",help="90-day baseline report: +179 gained, 25 lost")
+k4.metric("Shorts-feed share",f"{shorts_share:.1%}")
+k5.metric("Top-3 video share", "50.6%",help="Measured in the 90-day top-video report; sample concentration indicator")
+
+tab1,tab2,tab3,tab4=st.tabs(["Network topology","Resilience analytics","Stress laboratory","Data & methodology"])
+
+with tab1:
+    st.subheader("Interactive content-universe graph")
+    st.caption(f"Video nodes: {video_mode}. Pillar assignments for uploaded files are supplied by you; built-in sample maps six top videos to Mallanna & Friends.")
+    G=nx.Graph()
+    hub="ASAI CONTENT UNIVERSE"
+    G.add_node(hub,kind="hub",weight=1)
+    for p in PILLARS: G.add_node(p,kind="pillar",weight=float(pillar_views.get(p,0))); G.add_edge(hub,p,relation="editorial universe")
+    for _,r in videos.iterrows():
+        vid=str(r.video_id); p=str(r.pillar)
+        if p not in G: G.add_node(p,kind="unclassified",weight=0); G.add_edge(hub,p)
+        G.add_node(vid,kind="video",weight=float(r.views),title=str(r.title),pillar=p)
+        G.add_edge(p,vid,relation="primary playlist mapping")
+    # Traffic sources connect to the channel hub only: aggregate source data do not identify pillar-level paths.
+    for _,r in traffic.iterrows():
+        n="SOURCE: "+str(r.source)
+        G.add_node(n,kind="source",weight=float(r.views))
+        G.add_edge(hub,n,relation="channel-level traffic source")
+    pos=nx.spring_layout(G,seed=19,k=0.85,iterations=100)
+    edge_x=[]; edge_y=[]
+    for u,v in G.edges:
+        edge_x += [pos[u][0],pos[v][0],None]; edge_y += [pos[u][1],pos[v][1],None]
+    edge_trace=go.Scatter(x=edge_x,y=edge_y,mode="lines",line=dict(width=1,color="rgba(130,150,175,.38)"),hoverinfo="none")
+    palette={"hub":"#F4B942","pillar":"#3A86FF","video":"#27AE80","source":"#A78BFA","unclassified":"#E67E22"}
+    nodes=list(G.nodes)
+    node_trace=go.Scatter(
+        x=[pos[n][0] for n in nodes],y=[pos[n][1] for n in nodes],mode="markers+text",
+        text=[n if G.nodes[n]["kind"]!="video" else G.nodes[n].get("title",n) for n in nodes],
+        textposition="top center",textfont=dict(size=9),
+        hovertext=[f"{n}<br>Type: {G.nodes[n]['kind']}<br>Views: {G.nodes[n]['weight']:,.0f}" for n in nodes],
+        hoverinfo="text",
+        marker=dict(size=[24 if G.nodes[n]["kind"]=="hub" else 16 if G.nodes[n]["kind"]=="pillar" else 10 if G.nodes[n]["kind"]=="video" else 12 for n in nodes],
+                    color=[palette.get(G.nodes[n]["kind"],"#888") for n in nodes],line=dict(width=1,color="#202938")))
+    fig=go.Figure([edge_trace,node_trace])
+    fig.update_layout(height=720,showlegend=False,margin=dict(l=5,r=5,t=20,b=5),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="rgba(0,0,0,0)",xaxis=dict(visible=False),yaxis=dict(visible=False))
+    st.plotly_chart(fig,use_container_width=True)
+    c1,c2,c3=st.columns(3)
+    c1.metric("Graph nodes",G.number_of_nodes())
+    c2.metric("Graph edges",G.number_of_edges())
+    c3.metric("Connected components",nx.number_connected_components(G))
+    st.caption("Traffic-source spokes terminate at the ASAI hub deliberately. The current reports do not reveal which pillar each source delivered viewers to.")
+    st.dataframe(videos[["video_id","title","pillar","views"]],use_container_width=True,hide_index=True)
+
+with tab2:
+    st.subheader("Structural resilience indicators")
+    r1,r2,r3,r4=st.columns(4)
+    r1.metric("Pillar entropy",f"{entropy:.3f}",help="Normalized Shannon entropy over the supplied video sample; not a full-channel estimate unless all videos are uploaded.")
+    r2.metric("Pillar HHI",f"{hhi:.3f}")
+    r3.metric("Largest traffic source",f"{largest_traffic:.1%}")
+    r4.metric("Subscribers / 1k views",f"{(154/total*1000):.3f}" if total else "n/a")
+    left,right=st.columns(2)
+    with left:
+        st.plotly_chart(px.bar(pillar_views.reset_index(name="views"),x="pillar",y="views",title="Views by mapped pillar"),use_container_width=True)
+    with right:
+        st.plotly_chart(px.pie(traffic,names="source",values="views",title="Observed channel traffic-source mix",hole=.42),use_container_width=True)
+    st.subheader("Daily channel trajectory")
+    if not daily.empty and {"views","engagedViews"}.issubset(daily.columns):
+        date_col="date" if "date" in daily else "day" if "day" in daily else None
+        if date_col:
+            daily[date_col]=pd.to_datetime(daily[date_col],errors="coerce")
+            daily=daily.dropna(subset=[date_col]).sort_values(date_col)
+            st.line_chart(daily.set_index(date_col)[["views","engagedViews"]])
+            st.caption(f"{len(daily)} returned daily rows. Missing dates remain missing; no zero-fill is applied here.")
+        else: st.warning("Daily report needs a date or day column.")
+    else: st.warning("Daily time-series baseline is not available.")
+    st.subheader("Exploratory dynamics estimate")
+    if not daily.empty:
+        cols=["views","engagedViews","subscribersGained"]
+        if all(c in daily.columns for c in cols) and len(daily)>=16:
+            X=daily[cols].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan).interpolate(limit_direction="both").fillna(0).to_numpy(float)
             Z=(X-X.mean(0))/np.maximum(X.std(0),1e-8)
             J=np.linalg.lstsq(Z[:-1],Z[1:],rcond=None)[0].T
             rho=float(np.max(np.abs(np.linalg.eigvals(J))))
-            st.metric("Four-state exploratory spectral-radius proxy",f"{rho:.3f}")
-            st.caption("Uses reach, engagement, subscriber conversion and rolling reach volatility. Distribution diversity and returning audience are not available daily, so this is not the full six-state spectral radius.")
-        st.line_chart(daily.set_index("date")[["views","engagedViews"]])
-    except Exception as err:
-        st.warning(f"No built-in daily baseline could be loaded: {err}. Upload a daily analytics CSV instead.")
+            st.metric("3-state exploratory spectral-radius proxy",f"{rho:.3f}")
+            st.caption("This is a descriptive local linear fit to reach, engaged views and subscriber gains. It is not a causal or validated IRISSA six-state spectral radius.")
+        else: st.info("Need at least 16 dated observations and daily views, engagedViews and subscribersGained.")
+    st.caption("Do not interpret the six-video pillar entropy as the entire channel's diversity. Upload the full catalogue for a channel-wide estimate.")
 
-st.subheader("Optional Jacobian spectral-radius estimate")
-st.caption("Requires at least 16 daily observations. Do not mix lifetime video totals with daily observations.")
-if "date" in df:
-    z=df.copy(); z["date"]=pd.to_datetime(z.date,errors="coerce")
-    daily=z.dropna(subset=["date"]).groupby("date").agg(reach=("views","sum"),watch=("watch_time_minutes","sum"),subs=("subscribers_gained","sum"),returning=("returning_viewers","sum")).sort_index()
-    if len(daily)>=16:
-        daily["retention"]=daily.watch/daily.reach.replace(0,np.nan); daily["conversion"]=daily.subs/daily.reach.replace(0,np.nan)
-        X=daily[["reach","retention","conversion","returning"]].replace([np.inf,-np.inf],np.nan).fillna(0).to_numpy()
-        Z=(X-X.mean(0))/np.maximum(X.std(0),1e-8); J=np.linalg.lstsq(Z[:-1],Z[1:],rcond=None)[0].T
-        rho=float(np.max(np.abs(np.linalg.eigvals(J)))); st.metric("Estimated spectral radius ρ(J)",f"{rho:.3f}")
-        st.caption("Exploratory local linear estimate, not a causal or validated IRISSA score.")
-    else: st.warning(f"Only {len(daily)} daily observations; at least 16 required.")
-else: st.warning("Add a date column with daily observations to enable this estimate.")
-st.download_button("Download normalized CSV",df.to_csv(index=False).encode(),"asai_irissa_normalized.csv","text/csv")
-st.caption("Limitations: no live YouTube API ingestion, no calibrated recovery-time estimate, and no validated production SRI. Demo data are illustrative.")
+with tab3:
+    st.subheader("Node and traffic shock simulator")
+    scenarios=["Shorts-feed views fall 40%","Top-three videos fall 50%","Mallanna & Friends pillar falls 50%","All traffic sources fall 25%"]
+    choice=st.selectbox("Choose a disturbance",scenarios)
+    base=total
+    if choice.startswith("Shorts"):
+        affected=float(traffic.loc[traffic.source.str.contains("shorts",case=False),"views"].sum()); loss=affected*.4
+    elif choice.startswith("Top-three"):
+        affected=float(videos.nlargest(3,"views").views.sum()); loss=affected*.5
+    elif choice.startswith("Mallanna"):
+        affected=float(videos.loc[videos.pillar=="Mallanna & Friends","views"].sum()); loss=affected*.5
+    else:
+        affected=base; loss=affected*.25
+    retained=max(0,base-loss)
+    a,b,c=st.columns(3)
+    a.metric("Baseline views",f"{base:,.0f}")
+    b.metric("Scenario loss",f"{loss:,.0f}",delta=f"-{loss/base:.1%}" if base else None)
+    c.metric("Retained views",f"{retained:,.0f}")
+    st.progress(min(max(retained/base if base else 0,0),1))
+    st.caption("This is a one-step exposure calculation. Overlap between affected videos and traffic sources is unknown, so combined shocks are not added.")
+    st.subheader("Single-node removal: graph connectivity")
+    removable=[n for n in G.nodes if G.nodes[n]["kind"] in ("pillar","source")]
+    selected=st.selectbox("Remove a node",removable,index=removable.index("Mallanna & Friends") if "Mallanna & Friends" in removable else 0)
+    H=G.copy(); H.remove_node(selected)
+    hub_reachable=nx.node_connected_component(H,hub) if hub in H else set()
+    content_nodes=[n for n in H.nodes if H.nodes[n]["kind"] in ("pillar","video")]
+    connected=float(sum(n in hub_reachable for n in content_nodes)/len(content_nodes)) if content_nodes else 0
+    st.metric("Remaining content nodes connected to ASAI hub",f"{connected:.1%}")
+    st.caption("This tests the authored topology, not measured audience substitution. The current graph is star-connected through the hub by design.")
+
+with tab4:
+    st.subheader("Data provenance and required fields")
+    st.markdown(f"- Video data: **{video_mode}** ({len(videos)} rows).")
+    st.markdown(f"- Traffic data: **{traffic_mode}** ({len(traffic)} rows).")
+    st.markdown(f"- Daily data: **{daily_mode}** ({len(daily)} rows).")
+    st.markdown("**Video CSV:** `video_id,title,pillar,views,engaged_views,subscribers_gained`")
+    st.markdown("**Traffic CSV:** `source,views`")
+    st.markdown("**Daily CSV:** `date,views,engagedViews,subscribersGained`")
+    st.warning("The built-in video dataset contains only the six reported leading videos. The 90-day traffic report is channel-wide. Do not treat these different report scopes as a fully joined dataset.")
+    st.download_button("Download video mapping template",pd.DataFrame(columns=["video_id","title","pillar","views","engaged_views","subscribers_gained"]).to_csv(index=False),"asai_video_mapping_template.csv","text/csv")
+    st.download_button("Download current top-video sample",videos.to_csv(index=False),"asai_top_video_sample.csv","text/csv")
+
+st.divider()
+st.caption("ASAI • IRISSA-inspired observability prototype • No YouTube content, playlist or channel settings are modified by this dashboard.")
