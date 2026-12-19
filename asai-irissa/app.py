@@ -23,6 +23,7 @@ demo = pd.DataFrame([
 columns=["video_id","title","pillar","views","watch_time_minutes","subscribers_gained","traffic_source"])
 with st.sidebar:
     f=st.file_uploader("Upload video-level analytics CSV",type=["csv"])
+    daily_file=st.file_uploader("Upload daily analytics CSV",type=["csv"])
     use_demo=st.toggle("Use illustrative demo data",value=f is None)
 if f:
     try: df=pd.read_csv(f); mode="Uploaded analytics"
@@ -88,6 +89,42 @@ if entropy<.7: recs.append("Broaden pillar contribution without weakening Mallan
 if total and subs/total*1000<1: recs.append("Improve subscriber conversion with series naming, a clear subscribe promise and pinned next-episode links.")
 if not recs: recs=["Maintain the current mix and validate with returning-viewer and daily time-series data."]
 for rec in recs: st.markdown("- "+rec)
+
+st.subheader("Six-state IRISSA measurement")
+st.caption("Daily export columns: date, views, engagedViews, estimatedMinutesWatched, subscribersGained. Returning viewers and daily traffic-source breadth are optional.")
+if daily_file:
+    try:
+        daily=pd.read_csv(daily_file)
+        daily["date"]=pd.to_datetime(daily["date"],errors="coerce")
+        for col in ["views","engagedViews","estimatedMinutesWatched","subscribersGained","returningViewers","trafficSourceCount"]:
+            if col not in daily: daily[col]=np.nan
+            daily[col]=pd.to_numeric(daily[col],errors="coerce")
+        daily=daily.dropna(subset=["date"]).sort_values("date")
+        daily["engagement_proxy"]=daily.engagedViews/daily.views.replace(0,np.nan)
+        daily["conversion_per_1k"]=daily.subscribersGained/daily.views.replace(0,np.nan)*1000
+        daily["reach_log"]=np.log1p(daily.views.clip(lower=0))
+        daily["adaptability_proxy"]=daily.reach_log.rolling(7,min_periods=3).std()
+        st.metric("Engaged-view ratio",f"{daily.engagedViews.sum()/daily.views.sum():.1%}" if daily.views.sum() else "n/a")
+        st.metric("Subscribers gained / 1,000 views",f"{daily.subscribersGained.sum()/daily.views.sum()*1000:.3f}" if daily.views.sum() else "n/a")
+        st.metric("Daily records",len(daily))
+        state_cols=["reach_log","engagement_proxy","conversion_per_1k","adaptability_proxy"]
+        if daily.trafficSourceCount.notna().sum()>=8: state_cols.append("trafficSourceCount")
+        else: st.warning("Dynamic distribution diversity unavailable: provide daily trafficSourceCount.")
+        if daily.returningViewers.notna().sum()>=8: state_cols.append("returningViewers")
+        else: st.warning("Returning-audience strength unavailable: provide daily returningViewers.")
+        if len(daily)>=16:
+            X=daily[state_cols].replace([np.inf,-np.inf],np.nan).interpolate(limit_direction="both").fillna(0).to_numpy(dtype=float)
+            Z=(X-X.mean(0))/np.maximum(X.std(0),1e-8)
+            J=np.linalg.lstsq(Z[:-1],Z[1:],rcond=None)[0].T
+            rho=float(np.max(np.abs(np.linalg.eigvals(J))))
+            st.metric("Exploratory spectral-radius proxy",f"{rho:.3f}")
+            st.caption(f"{len(state_cols)} available dimensions; {len(daily)} dated observations. Exploratory only, not a validated causal IRISSA score.")
+        else: st.warning("At least 16 daily records are required for an exploratory Jacobian estimate.")
+        st.line_chart(daily.set_index("date")[["views","engagedViews"]])
+    except Exception as err: st.error(f"Daily analytics could not be processed: {err}")
+else:
+    st.info("Upload daily analytics to activate the time-series model. Lifetime video totals are not substituted for daily observations.")
+
 st.subheader("Optional Jacobian spectral-radius estimate")
 st.caption("Requires at least 16 daily observations. Do not mix lifetime video totals with daily observations.")
 if "date" in df:
