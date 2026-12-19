@@ -72,6 +72,7 @@ fig=go.Figure([edge,node]); fig.update_layout(height=500,showlegend=False,xaxis_
 st.subheader("Stress-test simulator")
 scenarios={"Mallanna & Friends views fall 50%":("pillar","Mallanna & Friends",.5),"Shorts-feed views fall 40%":("traffic","Shorts feed",.6),"Largest pillar falls 50%":("pillar",str(pv.index[0]) if len(pv) else "",.5),"Publishing interruption proxy (all views −25%)":("all","",.75),"Subscriber conversion falls 30%":("conversion","",.7)}
 choice=st.selectbox("Select a scenario",list(scenarios)); kind,key,factor=scenarios[choice]; sim=df.copy()
+sim["views"] = pd.to_numeric(sim["views"], errors="coerce").fillna(0).astype("float64")
 if kind=="pillar": sim.loc[sim.pillar==key,"views"]*=factor
 elif kind=="traffic": sim.loc[sim.traffic_source==key,"views"]*=factor
 elif kind=="all": sim["views"]*=factor
