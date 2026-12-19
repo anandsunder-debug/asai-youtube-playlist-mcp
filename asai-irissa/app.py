@@ -443,6 +443,7 @@ with st.expander("Prometheus connection and query configuration",expanded=True):
     latency_slo_ms=t1.number_input("Latency SLO (ms)",min_value=1.0,value=1000.0,step=100.0,key="asai_latency_slo")
     error_slo_pct=t2.number_input("Error budget threshold (%)",min_value=0.01,value=1.0,step=0.1,key="asai_error_slo")
     saturation_slo_pct=t3.number_input("Saturation threshold (%)",min_value=1.0,max_value=100.0,value=80.0,step=5.0,key="asai_sat_slo")
+    traffic_floor=t1.number_input("Minimum healthy traffic (requests/sec)",min_value=0.0,value=1.0,step=0.5,key="asai_traffic_floor")
     connect=st.button("Connect and poll Prometheus",type="primary",key="asai_prom_connect")
 if connect:
     st.session_state["asai_prom_enabled"]=True
@@ -482,9 +483,8 @@ if st.session_state.get("asai_prom_enabled") and prom_url.strip():
             sat_v=vals.get("Saturation")
             h={}
             if traffic_v is not None:
-                prior=st.session_state.get("asai_prom_traffic")
-                h["Traffic"]=1.0 if prior is None else float(np.clip(traffic_v/max(prior,1e-9),0,1))
-                st.session_state["asai_prom_traffic"]=traffic_v
+                floor=float(st.session_state.get("asai_traffic_floor",1.0))
+                h["Traffic"]=1.0 if floor<=0 else float(np.clip(traffic_v/floor,0,1))
             if latency_v is not None:
                 h["Latency"]=float(np.clip(1.0-(latency_v*1000)/st.session_state.get("asai_latency_slo",1000.0),0,1))
             if error_v is not None:
