@@ -257,6 +257,36 @@ else:
             frame["new_views_this_poll"]=frame.video_id.map(deltas).fillna(0).astype(int)
             pillar_pulse=frame.groupby("pillar",as_index=False).agg(new_views=("new_views_this_poll","sum"),views_now=("views_now","sum"),videos=("video_id","count"))
             total_delta=int(frame.new_views_this_poll.sum())
+            history=st.session_state.get("asai_sri_history",[])
+            pillar_delta={str(row["pillar"]):int(row["new_views"]) for _,row in pillar_pulse.iterrows()}
+            history.append({"time":now,"total_delta":total_delta,"pillar_delta":pillar_delta})
+            history=history[-20:]
+            st.session_state["asai_sri_history"]=history
+            rates=np.array([h["total_delta"] for h in history if h["total_delta"]>0],dtype=float)
+            active={p:v for p,v in pillar_delta.items() if v>0}
+            active_total=sum(active.values())
+            if len(history)>=3 and active_total>0 and len(rates)>=2:
+                probs=np.array(list(active.values()),dtype=float)/active_total
+                entropy_live=float(-(probs*np.log(probs)).sum()/np.log(7)) if len(probs)>1 else 0.0
+                breadth_live=min(1.0,len(active)/7.0)
+                cv=float(np.std(rates)/max(np.mean(rates),1e-9))
+                stability_live=1.0/(1.0+cv)
+                sri_live=100.0*(0.50*entropy_live+0.25*breadth_live+0.25*stability_live)
+                strain_live=100.0-sri_live
+                st.subheader("Live channel strain | IRISSA-SRI traffic proxy")
+                s1,s2,s3,s4=st.columns(4)
+                s1.metric("Live SRI",f"{sri_live:.1f}/100")
+                s2.metric("Traffic strain",f"{strain_live:.1f}/100")
+                s3.metric("Active pillars",f"{len(active)}/7")
+                s4.metric("Traffic-rate CV",f"{cv:.2f}")
+                st.progress(float(np.clip(sri_live/100.0,0,1)))
+                st.session_state["asai_sri_last"]={"sri":sri_live,"strain":strain_live,"time":now}
+                st.caption("SRI proxy = 100 × (0.50 × normalized live pillar entropy + 0.25 × active-pillar breadth + 0.25 × poll-rate stability). Strain = 100 − SRI. This is a traffic-structure proxy, not the validated six-state IRISSA spectral-radius SRI.")
+                hist_df=pd.DataFrame([{"time":pd.to_datetime(h["time"],unit="s"),"new_views":h["total_delta"]} for h in history])
+                st.line_chart(hist_df.set_index("time"))
+            else:
+                st.subheader("Live channel strain | IRISSA-SRI traffic proxy")
+                st.info("Collecting at least three polling windows and sufficient incoming view activity before calculating a live SRI proxy. No strain score is fabricated during warm-up.")
             a,b,c=st.columns(3)
             a.metric("New views since prior poll",f"{total_delta:,}")
             b.metric("Monitored public views",f"{int(frame.views_now.sum()):,}")
