@@ -412,7 +412,8 @@ else:
             c4.metric("p95 latency",f"{latency_ms:.0f} ms")
             c5.metric("Errors / saturation",f"{error_pct:.2f}% / {saturation_pct:.1f}%")
             st.progress(float(np.clip(sri/100,0,1)))
-            detail=pd.DataFrame([{"Signal":k,"Observed":values[k] if k!="Latency p95" else latency_ms,"Health":health[k]*100} for k in health])
+            observed={"Traffic":traffic_value,"Latency":latency_ms,"Errors":error_pct,"Saturation":saturation_pct}
+            detail=pd.DataFrame([{"Signal":k,"Observed":observed[k],"Health":health[k]*100} for k in health])
             st.plotly_chart(px.bar(detail,x="Signal",y="Health",range_y=[0,100],title="Four golden-signal health (0–100)"),use_container_width=True)
             hist=pd.DataFrame(history)
             hist["time"]=pd.to_datetime(hist["time"],unit="s")
