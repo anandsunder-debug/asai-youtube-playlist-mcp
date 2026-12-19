@@ -225,3 +225,54 @@ with tab4:
 
 st.divider()
 st.caption("ASAI • IRISSA-inspired observability prototype • No YouTube content, playlist or channel settings are modified by this dashboard.")
+
+
+st.divider()
+st.header("Live traffic pulse")
+st.caption("Near-live public video-counter polling. This observes video view-count changes, not YouTube Shorts-feed source attribution or viewer journeys. Google may cache or delay counters.")
+api_key=st.sidebar.text_input("YouTube Data API key",type="password",help="Use a restricted API key with YouTube Data API v3 enabled. It stays in this Streamlit session and is not saved.")
+poll_ids=videos[["video_id","title","pillar"]].drop_duplicates("video_id").head(50).copy()
+st.caption(f"Monitoring {len(poll_ids)} video nodes. Add the full catalogue CSV above to monitor more videos (up to 50 in this view).")
+if not api_key:
+    st.info("Enter a YouTube Data API v3 key in the sidebar to activate public-counter polling. Without a key, the live panel remains inactive rather than fabricating traffic.")
+else:
+    import requests, time
+    @st.fragment(run_every="60s")
+    def live_pulse():
+        ids=poll_ids.video_id.astype(str).tolist()
+        try:
+            response=requests.get("https://www.googleapis.com/youtube/v3/videos",
+                params={"part":"statistics","id":",".join(ids),"key":api_key},timeout=15)
+            response.raise_for_status()
+            payload=response.json()
+            counts={item["id"]:int(item.get("statistics",{}).get("viewCount",0)) for item in payload.get("items",[])}
+            now=time.time()
+            previous=st.session_state.get("asai_live_counts",{})
+            deltas={vid:max(0,counts.get(vid,0)-previous.get(vid,counts.get(vid,0))) for vid in ids}
+            st.session_state["asai_live_counts"]=counts
+            st.session_state["asai_live_seen_at"]=now
+            st.session_state["asai_live_deltas"]=deltas
+            frame=poll_ids.copy()
+            frame["views_now"]=frame.video_id.map(counts).fillna(0).astype(int)
+            frame["new_views_this_poll"]=frame.video_id.map(deltas).fillna(0).astype(int)
+            pillar_pulse=frame.groupby("pillar",as_index=False).agg(new_views=("new_views_this_poll","sum"),views_now=("views_now","sum"),videos=("video_id","count"))
+            total_delta=int(frame.new_views_this_poll.sum())
+            a,b,c=st.columns(3)
+            a.metric("New views since prior poll",f"{total_delta:,}")
+            b.metric("Monitored public views",f"{int(frame.views_now.sum()):,}")
+            c.metric("Video nodes polled",len(counts))
+            st.caption("First poll establishes the baseline; deltas become meaningful from the second successful poll. Refresh interval: 60 seconds.")
+            fig=go.Figure()
+            maxv=max(1,int(pillar_pulse.new_views.max()) if len(pillar_pulse) else 1)
+            for _,row in pillar_pulse.iterrows():
+                fig.add_trace(go.Scatter(x=[0,float(row.new_views)],y=[row.pillar,row.pillar],mode="lines+markers",
+                    line=dict(width=5+16*float(row.new_views)/maxv),marker=dict(size=[8,14],color=["#64748b","#22c55e"]),
+                    name=row.pillar,hovertemplate=f"{row.pillar}<br>New views: {int(row.new_views):,}<br>Current views: {int(row.views_now):,}<extra></extra>"))
+            fig.update_layout(title="Incoming view-count pulse by mapped pillar",height=380,showlegend=False,xaxis_title="New views since previous poll",paper_bgcolor="rgba(0,0,0,0)")
+            st.plotly_chart(fig,use_container_width=True)
+            st.dataframe(frame[["title","pillar","views_now","new_views_this_poll"]].sort_values("new_views_this_poll",ascending=False),use_container_width=True,hide_index=True)
+            st.session_state["asai_live_last_error"]=None
+        except Exception as exc:
+            st.session_state["asai_live_last_error"]=str(exc)
+            st.error(f"Live polling failed: {exc}")
+    live_pulse()
