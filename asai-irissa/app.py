@@ -123,7 +123,30 @@ if daily_file:
         st.line_chart(daily.set_index("date")[["views","engagedViews"]])
     except Exception as err: st.error(f"Daily analytics could not be processed: {err}")
 else:
-    st.info("Upload daily analytics to activate the time-series model. Lifetime video totals are not substituted for daily observations.")
+    try:
+        daily=pd.read_csv("asai_irissa_baseline_90d.csv")
+        st.info("Loaded the connected channel's latest 90-day YouTube analytics baseline.")
+        daily["date"]=pd.to_datetime(daily["day"],errors="coerce")
+        daily["engagement_proxy"]=daily["engagedViews"]/daily["views"].replace(0,np.nan)
+        daily["conversion_per_1k"]=daily["subscribersGained"]/daily["views"].replace(0,np.nan)*1000
+        daily["reach_log"]=np.log1p(daily["views"].clip(lower=0))
+        daily["adaptability_proxy"]=daily["reach_log"].rolling(7,min_periods=3).std()
+        st.metric("Baseline views",f"{daily.views.sum():,.0f}")
+        st.metric("Engaged-view ratio",f"{daily.engagedViews.sum()/daily.views.sum():.1%}" if daily.views.sum() else "n/a")
+        st.metric("Subscribers gained / 1,000 views",f"{daily.subscribersGained.sum()/daily.views.sum()*1000:.3f}" if daily.views.sum() else "n/a")
+        st.caption(f"{len(daily)} returned daily records across the 90-day period; missing dates are not treated as observed zeroes.")
+        state_cols=["reach_log","engagement_proxy","conversion_per_1k","adaptability_proxy"]
+        model_daily=daily.dropna(subset=state_cols).copy()
+        if len(model_daily)>=16:
+            X=model_daily[state_cols].replace([np.inf,-np.inf],np.nan).interpolate(limit_direction="both").fillna(0).to_numpy(dtype=float)
+            Z=(X-X.mean(0))/np.maximum(X.std(0),1e-8)
+            J=np.linalg.lstsq(Z[:-1],Z[1:],rcond=None)[0].T
+            rho=float(np.max(np.abs(np.linalg.eigvals(J))))
+            st.metric("Four-state exploratory spectral-radius proxy",f"{rho:.3f}")
+            st.caption("Uses reach, engagement, subscriber conversion and rolling reach volatility. Distribution diversity and returning audience are not available daily, so this is not the full six-state spectral radius.")
+        st.line_chart(daily.set_index("date")[["views","engagedViews"]])
+    except Exception as err:
+        st.warning(f"No built-in daily baseline could be loaded: {err}. Upload a daily analytics CSV instead.")
 
 st.subheader("Optional Jacobian spectral-radius estimate")
 st.caption("Requires at least 16 daily observations. Do not mix lifetime video totals with daily observations.")
