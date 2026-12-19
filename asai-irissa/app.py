@@ -424,3 +424,93 @@ else:
             st.error(f"Prometheus polling unavailable: {exc}")
             st.caption("Check that the URL is reachable from Render, the /api/v1/query endpoint is enabled, authentication is valid, and each PromQL query returns a numeric series.")
     prometheus_sri()
+
+
+st.divider()
+st.header("Prometheus · four golden signals")
+st.caption("Connect an instrumented ASAI service or telemetry gateway. This measures the monitored service, not YouTube's internal recommendation system. The Prometheus endpoint must be reachable from the Render service.")
+with st.expander("Prometheus connection and query configuration",expanded=True):
+    prom_url=st.text_input("Prometheus base URL",placeholder="https://prometheus.example.com",key="asai_prom_url")
+    prom_token=st.text_input("Bearer token (optional)",type="password",key="asai_prom_token",help="Used only for requests in this session; do not paste a long-lived admin credential.")
+    p1,p2=st.columns(2)
+    with p1:
+        q_traffic=st.text_input("Traffic PromQL",value='sum(rate(http_requests_total[5m]))',key="asai_q_traffic")
+        q_latency=st.text_input("Latency p95 PromQL (seconds)",value='histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))',key="asai_q_latency")
+    with p2:
+        q_errors=st.text_input("Error rate PromQL (0–1)",value='sum(rate(http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 1e-9)',key="asai_q_errors")
+        q_saturation=st.text_input("Saturation PromQL (0–1)",value='1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)',key="asai_q_saturation")
+    t1,t2,t3=st.columns(3)
+    latency_slo_ms=t1.number_input("Latency SLO (ms)",min_value=1.0,value=1000.0,step=100.0,key="asai_latency_slo")
+    error_slo_pct=t2.number_input("Error budget threshold (%)",min_value=0.01,value=1.0,step=0.1,key="asai_error_slo")
+    saturation_slo_pct=t3.number_input("Saturation threshold (%)",min_value=1.0,max_value=100.0,value=80.0,step=5.0,key="asai_sat_slo")
+    connect=st.button("Connect and poll Prometheus",type="primary",key="asai_prom_connect")
+if connect:
+    st.session_state["asai_prom_enabled"]=True
+if st.session_state.get("asai_prom_enabled") and prom_url.strip():
+    import requests
+    @st.fragment(run_every="30s")
+    def prometheus_live_panel():
+        base_url=st.session_state.get("asai_prom_url","").strip().rstrip("/")
+        token=st.session_state.get("asai_prom_token","")
+        headers={"Authorization":f"Bearer {token}"} if token else {}
+        query_map={
+            "Traffic":st.session_state.get("asai_q_traffic",""),
+            "Latency":st.session_state.get("asai_q_latency",""),
+            "Errors":st.session_state.get("asai_q_errors",""),
+            "Saturation":st.session_state.get("asai_q_saturation","")
+        }
+        vals={}
+        failures=[]
+        for name,query in query_map.items():
+            try:
+                resp=requests.get(base_url+"/api/v1/query",params={"query":query},headers=headers,timeout=12)
+                resp.raise_for_status()
+                body=resp.json()
+                if body.get("status")!="success": raise ValueError(body.get("error","Prometheus query failed"))
+                result=body.get("data",{}).get("result",[])
+                if not result: raise ValueError("Query returned no series")
+                vals[name]=float(result[0]["value"][1])
+            except Exception as exc:
+                failures.append(f"{name}: {exc}")
+        st.subheader("Prometheus live readings")
+        if failures:
+            for item in failures: st.error(item)
+        if vals:
+            traffic_v=vals.get("Traffic")
+            latency_v=vals.get("Latency")
+            error_v=vals.get("Errors")
+            sat_v=vals.get("Saturation")
+            h={}
+            if traffic_v is not None:
+                prior=st.session_state.get("asai_prom_traffic")
+                h["Traffic"]=1.0 if prior is None else float(np.clip(traffic_v/max(prior,1e-9),0,1))
+                st.session_state["asai_prom_traffic"]=traffic_v
+            if latency_v is not None:
+                h["Latency"]=float(np.clip(1.0-(latency_v*1000)/st.session_state.get("asai_latency_slo",1000.0),0,1))
+            if error_v is not None:
+                h["Errors"]=float(np.clip(1.0-(error_v*100)/st.session_state.get("asai_error_slo",1.0),0,1))
+            if sat_v is not None:
+                h["Saturation"]=float(np.clip(1.0-(sat_v*100)/st.session_state.get("asai_sat_slo",80.0),0,1))
+            cards=st.columns(4)
+            display=[
+                ("Traffic",traffic_v,"req/s" if traffic_v is not None else ""),
+                ("p95 latency",latency_v*1000 if latency_v is not None else None,"ms"),
+                ("Error rate",error_v*100 if error_v is not None else None,"%"),
+                ("Saturation",sat_v*100 if sat_v is not None else None,"%")
+            ]
+            for col,(name,value,unit) in zip(cards,display):
+                col.metric(name,"n/a" if value is None else f"{value:.2f} {unit}")
+            if len(h)==4:
+                sri=100.0*float(np.mean(list(h.values())))
+                strain=100.0-sri
+                st.metric("Prometheus four-signal SRI",f"{sri:.1f}/100",delta=f"strain {strain:.1f}/100")
+                st.progress(float(np.clip(sri/100,0,1)))
+                st.caption("Each signal is normalized against the configured SLO. Traffic health currently measures non-decreasing request rate versus the previous poll; use a traffic baseline appropriate to your service before operational use.")
+            else:
+                st.warning(f"Partial signal coverage: {len(h)}/4. A complete SRI is withheld until all four queries return valid values.")
+        st.caption("Polling interval: 30 seconds. Values are Prometheus instant-query results; source scrape interval and metric freshness determine actual recency.")
+    prometheus_live_panel()
+elif st.session_state.get("asai_prom_enabled"):
+    st.warning("Enter a Prometheus base URL to connect.")
+else:
+    st.info("Prometheus is not connected. Configure the endpoint and queries above, then select Connect and poll.")
