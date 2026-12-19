@@ -339,3 +339,87 @@ else:
             st.session_state["asai_live_last_error"]=str(exc)
             st.error(f"Live polling failed: {exc}")
     live_pulse()
+
+
+# Prometheus-backed live four-golden-signals SRI
+import os
+st.divider()
+st.header("Prometheus live SRI | four golden signals")
+st.caption("Queries your Prometheus HTTP API every 30 seconds. Configure the endpoint and PromQL to match your instrumentation. This is an operational SRI proxy, not a YouTube Analytics feed.")
+with st.sidebar:
+    st.divider()
+    st.subheader("Prometheus connection")
+    prom_url=st.text_input("Prometheus base URL",value=os.getenv("PROMETHEUS_URL",""),placeholder="https://prometheus.example.com")
+    prom_token=os.getenv("PROMETHEUS_BEARER_TOKEN","")
+    st.caption("Bearer token is read from Render environment variables; it is never displayed.")
+    st.subheader("PromQL queries")
+    q_traffic=st.text_input("Traffic (requests/sec)",value='sum(rate(http_requests_total[5m]))')
+    q_latency=st.text_input("Latency (p95 seconds)",value='histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))')
+    q_errors=st.text_input("Errors (%)",value='100 * sum(rate(http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 1)')
+    q_saturation=st.text_input("Saturation (%)",value='100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])))')
+    st.subheader("SLO thresholds")
+    latency_limit=st.number_input("p95 latency limit (ms)",min_value=1.0,value=1000.0,step=100.0)
+    error_limit=st.number_input("Error-rate limit (%)",min_value=0.01,value=1.0,step=0.1)
+    saturation_limit=st.number_input("Saturation limit (%)",min_value=1.0,max_value=100.0,value=80.0,step=5.0)
+
+if not prom_url.strip():
+    st.info("Add PROMETHEUS_URL in Render Environment (or enter the endpoint in the sidebar) to activate Prometheus polling. Optional authentication: set PROMETHEUS_BEARER_TOKEN in Render Environment.")
+else:
+    import requests, time
+    @st.fragment(run_every="30s")
+    def prometheus_sri():
+        base=prom_url.strip().rstrip("/")
+        headers={"Authorization":f"Bearer {prom_token}"} if prom_token else {}
+        queries={"Traffic":q_traffic,"Latency p95":q_latency,"Errors":q_errors,"Saturation":q_saturation}
+        try:
+            values={}
+            for label,query in queries.items():
+                resp=requests.get(base+"/api/v1/query",params={"query":query},headers=headers,timeout=12)
+                resp.raise_for_status()
+                payload=resp.json()
+                if payload.get("status")!="success":
+                    raise RuntimeError(f"Prometheus query failed for {label}: {payload}")
+                result=payload.get("data",{}).get("result",[])
+                if not result:
+                    raise RuntimeError(f"No series returned for {label}. Check the metric name/PromQL.")
+                values[label]=float(result[0]["value"][1])
+            traffic_value=values["Traffic"]
+            latency_ms=values["Latency p95"]*1000.0
+            error_pct=values["Errors"]
+            saturation_pct=values["Saturation"]
+            # Signal health is normalized against explicit SLO thresholds.
+            traffic_hist=st.session_state.get("prom_traffic_history",[])
+            traffic_hist.append(traffic_value)
+            traffic_hist=traffic_hist[-20:]
+            st.session_state["prom_traffic_history"]=traffic_hist
+            traffic_baseline=float(np.median(traffic_hist[:-1])) if len(traffic_hist)>1 else traffic_value
+            traffic_health=float(np.clip(1.0-abs(traffic_value-traffic_baseline)/max(4.0*traffic_baseline,0.01),0,1))
+            latency_health=float(np.clip(1.0-latency_ms/latency_limit,0,1))
+            error_health=float(np.clip(1.0-error_pct/error_limit,0,1))
+            saturation_health=float(np.clip(1.0-saturation_pct/saturation_limit,0,1))
+            health={"Traffic":traffic_health,"Latency":latency_health,"Errors":error_health,"Saturation":saturation_health}
+            sri=100.0*float(np.mean(list(health.values())))
+            strain=100.0-sri
+            now=time.time()
+            history=st.session_state.get("prom_sri_history",[])
+            history.append({"time":now,"sri":sri,"strain":strain,**values})
+            history=history[-120:]
+            st.session_state["prom_sri_history"]=history
+            c1,c2,c3,c4,c5=st.columns(5)
+            c1.metric("Live SRI",f"{sri:.1f}/100")
+            c2.metric("Strain",f"{strain:.1f}/100")
+            c3.metric("Traffic",f"{traffic_value:.2f} req/s")
+            c4.metric("p95 latency",f"{latency_ms:.0f} ms")
+            c5.metric("Errors / saturation",f"{error_pct:.2f}% / {saturation_pct:.1f}%")
+            st.progress(float(np.clip(sri/100,0,1)))
+            detail=pd.DataFrame([{"Signal":k,"Observed":values[k] if k!="Latency p95" else latency_ms,"Health":health[k]*100} for k in health])
+            st.plotly_chart(px.bar(detail,x="Signal",y="Health",range_y=[0,100],title="Four golden-signal health (0–100)"),use_container_width=True)
+            hist=pd.DataFrame(history)
+            hist["time"]=pd.to_datetime(hist["time"],unit="s")
+            st.line_chart(hist.set_index("time")[["sri","strain"]])
+            st.caption(f"Updated {pd.Timestamp.now(tz='UTC').strftime('%Y-%m-%d %H:%M:%S UTC')}. Poll interval 30s. Equal-weight SRI; traffic health measures deviation from rolling median, while other signals are scored against configured SLO limits.")
+            st.session_state["prom_sri_last_error"]=None
+        except Exception as exc:
+            st.error(f"Prometheus polling unavailable: {exc}")
+            st.caption("Check that the URL is reachable from Render, the /api/v1/query endpoint is enabled, authentication is valid, and each PromQL query returns a numeric series.")
+    prometheus_sri()
