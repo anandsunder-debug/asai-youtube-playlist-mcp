@@ -38,6 +38,7 @@ with st.sidebar:
     video_file=st.file_uploader("Video-level analytics CSV",type="csv",help="Required: video_id, title, pillar, views. Optional: engaged_views, subscribers_gained.")
     traffic_file=st.file_uploader("Traffic-source CSV",type="csv",help="Required: source, views.")
     daily_file=st.file_uploader("Daily analytics CSV",type="csv",help="Required: date or day, views, engagedViews, subscribersGained.")
+    golden_file=st.file_uploader("Four-golden-signals telemetry CSV",type="csv",help="Required columns: timestamp, latency_ms, error_rate_pct, saturation_pct. Traffic is measured from live view-counter deltas.")
     st.caption("CSV uploads are processed in this session only; no data is sent to YouTube.")
     st.divider()
     st.markdown("**Pillar taxonomy**")
@@ -74,6 +75,15 @@ if daily_file:
     if "date" not in daily and "day" in daily: daily=daily.rename(columns={"day":"date"})
     daily_mode="Uploaded daily report"
 else: daily_mode="Stored 90-day daily baseline"
+golden=pd.read_csv(golden_file) if golden_file else pd.DataFrame()
+if not golden.empty:
+    required_golden={"latency_ms","error_rate_pct","saturation_pct"}
+    if not required_golden.issubset(golden.columns):
+        st.error("Golden-signals CSV requires latency_ms, error_rate_pct and saturation_pct (timestamp recommended).")
+        st.stop()
+    for c in ["latency_ms","error_rate_pct","saturation_pct"]:
+        golden[c]=pd.to_numeric(golden[c],errors="coerce")
+    golden=golden.dropna(subset=["latency_ms","error_rate_pct","saturation_pct"])
 
 # Clean values
 videos["pillar"]=videos.pillar.fillna("Needs review").astype(str)
@@ -262,31 +272,54 @@ else:
             history.append({"time":now,"total_delta":total_delta,"pillar_delta":pillar_delta})
             history=history[-20:]
             st.session_state["asai_sri_history"]=history
-            rates=np.array([h["total_delta"] for h in history if h["total_delta"]>0],dtype=float)
-            active={p:v for p,v in pillar_delta.items() if v>0}
-            active_total=sum(active.values())
-            if len(history)>=3 and active_total>0 and len(rates)>=2:
-                probs=np.array(list(active.values()),dtype=float)/active_total
-                entropy_live=float(-(probs*np.log(probs)).sum()/np.log(7)) if len(probs)>1 else 0.0
-                breadth_live=min(1.0,len(active)/7.0)
-                cv=float(np.std(rates)/max(np.mean(rates),1e-9))
-                stability_live=1.0/(1.0+cv)
-                sri_live=100.0*(0.50*entropy_live+0.25*breadth_live+0.25*stability_live)
+            rates=np.array([h["total_delta"] for h in history],dtype=float)
+            st.subheader("Four golden signals | live channel SRI")
+            traffic_rate=float(total_delta) # new views per polling interval (nominally 60s)
+            if len(history)>=3:
+                baseline_rate=float(np.median(rates[:-1])) if len(rates)>1 else 0.0
+                traffic_health=float(np.clip(1.0-abs(traffic_rate-baseline_rate)/max(4.0*baseline_rate,1.0),0,1))
+            else:
+                baseline_rate=0.0
+                traffic_health=None
+            if not golden.empty:
+                latest=golden.iloc[-1]
+                latency_ms=float(latest["latency_ms"])
+                error_pct=float(latest["error_rate_pct"])
+                saturation_pct=float(latest["saturation_pct"])
+                latency_health=float(np.clip(1.0-latency_ms/10000.0,0,1))
+                error_health=float(np.clip(1.0-error_pct/5.0,0,1))
+                saturation_health=float(np.clip(1.0-saturation_pct/100.0,0,1))
+            else:
+                latency_ms=error_pct=saturation_pct=None
+                latency_health=error_health=saturation_health=None
+            signals=[
+                ("Traffic",traffic_rate,traffic_health,"new views / poll"),
+                ("Latency",latency_ms,latency_health,"ms; requires supplied telemetry"),
+                ("Errors",error_pct,error_health,"%; requires supplied telemetry"),
+                ("Saturation",saturation_pct,saturation_health,"%; requires supplied telemetry")
+            ]
+            cols=st.columns(4)
+            for col,(name,value,health,unit) in zip(cols,signals):
+                if value is None:
+                    col.metric(name,"Not observed")
+                elif name=="Traffic":
+                    col.metric(name,f"{value:.0f}",help=unit)
+                elif name=="Latency":
+                    col.metric(name,f"{value:.0f} ms",help=unit)
+                else:
+                    col.metric(name,f"{value:.2f}%",help=unit)
+            if all(x is not None for x in [traffic_health,latency_health,error_health,saturation_health]):
+                sri_live=100.0*np.mean([traffic_health,latency_health,error_health,saturation_health])
                 strain_live=100.0-sri_live
-                st.subheader("Live channel strain | IRISSA-SRI traffic proxy")
-                s1,s2,s3,s4=st.columns(4)
-                s1.metric("Live SRI",f"{sri_live:.1f}/100")
-                s2.metric("Traffic strain",f"{strain_live:.1f}/100")
-                s3.metric("Active pillars",f"{len(active)}/7")
-                s4.metric("Traffic-rate CV",f"{cv:.2f}")
+                s1,s2=st.columns(2)
+                s1.metric("Four-signal SRI",f"{sri_live:.1f}/100")
+                s2.metric("Channel strain",f"{strain_live:.1f}/100")
                 st.progress(float(np.clip(sri_live/100.0,0,1)))
                 st.session_state["asai_sri_last"]={"sri":sri_live,"strain":strain_live,"time":now}
-                st.caption("SRI proxy = 100 × (0.50 × normalized live pillar entropy + 0.25 × active-pillar breadth + 0.25 × poll-rate stability). Strain = 100 − SRI. This is a traffic-structure proxy, not the validated six-state IRISSA spectral-radius SRI.")
-                hist_df=pd.DataFrame([{"time":pd.to_datetime(h["time"],unit="s"),"new_views":h["total_delta"]} for h in history])
-                st.line_chart(hist_df.set_index("time"))
+                st.caption("Provisional equal-weight SRI: mean of four normalized signal-health scores. Thresholds: latency 10,000 ms; error rate 5%; saturation 100%; traffic deviation from rolling poll baseline. Tune these to channel-specific SLOs. This is not a validated spectral-radius SRI.")
             else:
-                st.subheader("Live channel strain | IRISSA-SRI traffic proxy")
-                st.info("Collecting at least three polling windows and sufficient incoming view activity before calculating a live SRI proxy. No strain score is fabricated during warm-up.")
+                st.warning("A complete four-golden-signals SRI is not yet measurable. Live traffic is observed, but latency, error rate and saturation telemetry have not been supplied. The dashboard will not substitute engagement or view concentration and call them service errors or capacity saturation.")
+            st.caption("Traffic uses public video-counter deltas. Latency, errors and saturation require actual telemetry uploaded in the sidebar; YouTube public view counters do not expose these three signals.")
             a,b,c=st.columns(3)
             a.metric("New views since prior poll",f"{total_delta:,}")
             b.metric("Monitored public views",f"{int(frame.views_now.sum()):,}")
