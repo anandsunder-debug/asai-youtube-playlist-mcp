@@ -141,11 +141,7 @@ with tab0:
         with st.spinner("Retrieving authorized YouTube Analytics reports…"):
             st.session_state["irissa_analytics_report"] = fetch_channel_reports(90)
             report = st.session_state["irissa_analytics_report"]
-            conn = _control_db()
-            _audit(conn,0,"AnalyticsAgent","report_retrieval",
-                json.dumps({"connected":report.get("connected",False),"period":report.get("period"),"source":report.get("source"),"error":report.get("error")}))
-            conn.commit()
-            conn.close()
+            st.session_state["irissa_analytics_audit_pending"] = True
     report = st.session_state.get("irissa_analytics_report")
     if report:
         if not report.get("connected"):
@@ -1183,5 +1179,15 @@ _live_pulse_panel()
 
 st.divider()
 _control_room_panel()
+
+if st.session_state.get("irissa_analytics_audit_pending"):
+    report_for_audit = st.session_state.get("irissa_analytics_report",{})
+    conn = _control_db()
+    _audit(conn,0,"AnalyticsAgent","report_retrieval",
+        json.dumps({"connected":report_for_audit.get("connected",False),"period":report_for_audit.get("period"),
+                    "source":report_for_audit.get("source"),"error":report_for_audit.get("error")}))
+    conn.commit()
+    conn.close()
+    st.session_state["irissa_analytics_audit_pending"] = False
 
 st.caption("Verified Channel F-SRI remains in the YouTube Analytics section above and requires processed private Analytics data. The live proxy is intentionally separate.")
