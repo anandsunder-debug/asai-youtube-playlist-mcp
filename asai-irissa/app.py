@@ -1368,6 +1368,55 @@ def _live_pulse_panel():
         # already contains a views column. Normalize explicitly for chart/table use.
         live_views_col = "views_live" if "views_live" in enriched.columns else "views"
         enriched["current_public_views"] = pd.to_numeric(enriched[live_views_col], errors="coerce").fillna(0)
+        st.markdown("### Live FEM content cluster")
+        st.caption("Live public counters from the YouTube Data API, grouped by the current video-to-pillar catalogue mapping. Node size and color reflect current public views; edges show editorial membership, not viewer journeys.")
+        cluster = nx.Graph()
+        cluster.add_node("ASAI LIVE", kind="hub")
+        for pillar in PILLARS:
+            cluster.add_node(pillar, kind="pillar")
+            cluster.add_edge("ASAI LIVE", pillar)
+        for _, item in enriched.iterrows():
+            vid = str(item.video_id)
+            pillar = str(item.pillar)
+            if pillar not in cluster:
+                cluster.add_node(pillar, kind="pillar")
+                cluster.add_edge("ASAI LIVE", pillar)
+            cluster.add_node(vid, kind="video", title=str(item.title), views=int(item.current_public_views))
+            cluster.add_edge(pillar, vid)
+        cluster_pos = nx.spring_layout(cluster, seed=41, k=0.9, iterations=100)
+        cluster_ex=[]; cluster_ey=[]
+        for u,v in cluster.edges:
+            cluster_ex += [cluster_pos[u][0],cluster_pos[v][0],None]
+            cluster_ey += [cluster_pos[u][1],cluster_pos[v][1],None]
+        cluster_edge_trace=go.Scatter(x=cluster_ex,y=cluster_ey,mode="lines",
+            line=dict(color="rgba(148,163,184,.55)",width=1.4),hoverinfo="none")
+        cluster_nodes=list(cluster.nodes)
+        cluster_views=[cluster.nodes[n].get("views",0) for n in cluster_nodes]
+        cluster_max=max(cluster_views) if cluster_views else 1
+        cluster_sizes=[32 if cluster.nodes[n]["kind"]=="hub" else 20 if cluster.nodes[n]["kind"]=="pillar"
+            else 10+18*np.sqrt(cluster.nodes[n].get("views",0)/max(cluster_max,1)) for n in cluster_nodes]
+        cluster_colors=[-1 if cluster.nodes[n]["kind"]!="video" else cluster.nodes[n].get("views",0) for n in cluster_nodes]
+        cluster_text=["ASAI LIVE" if cluster.nodes[n]["kind"]=="hub" else n if cluster.nodes[n]["kind"]=="pillar"
+            else cluster.nodes[n].get("title",n)[:28] for n in cluster_nodes]
+        cluster_hover=["ASAI live content universe" if cluster.nodes[n]["kind"]=="hub" else
+            f"Editorial pillar: {n}" if cluster.nodes[n]["kind"]=="pillar" else
+            f"{cluster.nodes[n].get('title',n)}<br>Pillar: {cluster.nodes[n].get('pillar','Unmapped')}<br>Current public views: {cluster.nodes[n].get('views',0):,}"
+            for n in cluster_nodes]
+        cluster_trace=go.Scatter(x=[cluster_pos[n][0] for n in cluster_nodes],
+            y=[cluster_pos[n][1] for n in cluster_nodes],mode="markers+text",text=cluster_text,
+            textposition="top center",textfont=dict(size=9,color="#243247"),hovertext=cluster_hover,
+            hoverinfo="text",marker=dict(size=cluster_sizes,color=cluster_colors,colorscale="Viridis",
+                showscale=True,colorbar=dict(title="Public views",thickness=12),
+                symbol=["diamond" if cluster.nodes[n]["kind"]=="hub" else
+                    "square" if cluster.nodes[n]["kind"]=="pillar" else "circle" for n in cluster_nodes],
+                line=dict(width=1,color="white")))
+        cluster_fig=go.Figure([cluster_edge_trace,cluster_trace])
+        cluster_fig.update_layout(height=620,margin=dict(l=10,r=10,t=15,b=10),
+            paper_bgcolor="white",plot_bgcolor="white",font=dict(color="#243247"),
+            showlegend=False,xaxis=dict(visible=False),yaxis=dict(visible=False))
+        st.plotly_chart(cluster_fig,use_container_width=True,config={"responsive":True},key="asai_live_fem_cluster")
+        pillar_live=enriched.groupby("pillar",as_index=False)["current_public_views"].sum().sort_values("current_public_views",ascending=False)
+        st.dataframe(pillar_live,use_container_width=True,hide_index=True)
         for metric in ["likes","comments"]:
             if metric not in enriched.columns:
                 enriched[metric] = 0
