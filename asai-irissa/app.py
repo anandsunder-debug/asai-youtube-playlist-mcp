@@ -294,14 +294,56 @@ with tab5:
     for col,item in zip(sc,signals):
         col.metric(item["Signal"],item["Value"],help=item["Measure"]+" · "+item["Evidence"])
     st.dataframe(pd.DataFrame(signals),use_container_width=True,hide_index=True)
-    st.markdown("### Element-level field")
+    st.markdown("### Interactive golden-signal field")
     field=videos[["video_id","title","pillar","views","engaged_views"]].copy()
-    field["traffic_intensity"]=np.log1p(pd.to_numeric(field["views"],errors="coerce").fillna(0))
+    field["views"]=pd.to_numeric(field["views"],errors="coerce")
+    field["engaged_views"]=pd.to_numeric(field["engaged_views"],errors="coerce")
+    field["traffic_intensity"]=np.log1p(field["views"].fillna(0))
     vmax=field["traffic_intensity"].max()
-    field["normalized_traffic"]=(field["traffic_intensity"]/vmax).round(3) if vmax>0 else 0
-    field["engagement_gap_proxy"]=np.where(pd.to_numeric(field["views"],errors="coerce")>0,
-        1-pd.to_numeric(field["engaged_views"],errors="coerce").fillna(0)/pd.to_numeric(field["views"],errors="coerce").replace(0,np.nan),np.nan)
-    st.dataframe(field[["title","pillar","views","normalized_traffic","engagement_gap_proxy"]],use_container_width=True,hide_index=True)
+    field["normalized_traffic"]=(field["traffic_intensity"]/vmax).round(3) if vmax>0 else np.nan
+    field["engagement_gap_proxy"]=np.where(field["views"]>0,1-field["engaged_views"]/field["views"],np.nan)
+    field["pillar_view_share"]=field.groupby("pillar")["views"].transform(lambda s:s.sum()/field["views"].sum() if field["views"].sum()>0 else np.nan)
+    signal_view=st.selectbox("Color the mesh by signal",[
+        "Traffic · normalized view intensity",
+        "Errors · engagement-gap proxy",
+        "Saturation · pillar share of sampled views",
+        "Latency · channel average view duration"
+    ],key="fem_signal_view")
+    if signal_view.startswith("Traffic"):
+        mesh_values=field.set_index("video_id")["normalized_traffic"].to_dict()
+        color_title="Normalized traffic"
+        color_values=[mesh_values.get(n,np.nan) if mesh.nodes[n]["kind"]=="video" else np.nan for n in mesh.nodes]
+        signal_note="Observed video views transformed with log1p and normalized within this loaded sample."
+    elif signal_view.startswith("Errors"):
+        mesh_values=field.set_index("video_id")["engagement_gap_proxy"].to_dict()
+        color_title="Engagement gap proxy"
+        color_values=[mesh_values.get(n,np.nan) if mesh.nodes[n]["kind"]=="video" else np.nan for n in mesh.nodes]
+        signal_note="Proxy only: 1 − engaged views / views. It is not a platform error rate; unavailable values remain blank."
+    elif signal_view.startswith("Saturation"):
+        mesh_values=field.set_index("video_id")["pillar_view_share"].to_dict()
+        color_title="Pillar share"
+        color_values=[mesh_values.get(n,np.nan) if mesh.nodes[n]["kind"]=="video" else np.nan for n in mesh.nodes]
+        signal_note="Share of sampled video views attributed to each video's pillar; a concentration indicator, not direct audience-fatigue evidence."
+    else:
+        color_values=[avg_duration if mesh.nodes[n]["kind"]=="video" else np.nan for n in mesh.nodes]
+        color_title="Average view duration (sec)"
+        signal_note="Channel-level Analytics API measure repeated as contextual color only; it is not a per-video latency measurement."
+    mesh_signal_fig=go.Figure([mesh_edges,go.Scatter(
+        x=xs,y=ys,mode="markers+text",text=texts,textposition="top center",
+        textfont=dict(size=9,color="#243247"),hovertext=[
+            ("ASAI Universe" if mesh.nodes[n]["kind"]=="hub" else
+             f"Pillar: {n}" if mesh.nodes[n]["kind"]=="pillar" else
+             f"{mesh.nodes[n].get('title',n)}<br>Pillar: {mesh.nodes[n]['pillar']}<br>{color_title}: {color_values[k] if color_values[k] is not None and not pd.isna(color_values[k]) else 'Unavailable'}")
+            for k,n in enumerate(mesh.nodes)],hoverinfo="text",
+        marker=dict(size=sizes,color=color_values,colorscale="Viridis",showscale=True,
+            colorbar=dict(title=color_title,thickness=12),symbol=symbols,
+            cmin=0,line=dict(width=1,color="white")))])
+    mesh_signal_fig.update_layout(height=560,margin=dict(l=10,r=10,t=15,b=10),
+        paper_bgcolor="white",plot_bgcolor="white",font=dict(color="#243247"),
+        showlegend=False,xaxis=dict(visible=False),yaxis=dict(visible=False))
+    st.plotly_chart(mesh_signal_fig,use_container_width=True,config={"responsive":True},key="asai_fem_signal_field")
+    st.caption(signal_note)
+    st.dataframe(field[["title","pillar","views","normalized_traffic","engagement_gap_proxy","pillar_view_share"]],use_container_width=True,hide_index=True)
     st.info("FEM interpretation: the mesh describes portfolio topology, while the signal field describes observed or explicitly labeled proxy values. A true temporal finite-element solver needs time-series observations per video and validated coupling equations; this view is a structural FEM-inspired model, not a physical simulation.")
     st.markdown("### Mesh coverage")
     m1,m2,m3,m4=st.columns(4)
