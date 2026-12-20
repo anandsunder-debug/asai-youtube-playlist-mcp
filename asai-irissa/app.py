@@ -514,3 +514,173 @@ elif st.session_state.get("asai_prom_enabled"):
     st.warning("Enter a Prometheus base URL to connect.")
 else:
     st.info("Prometheus is not connected. Configure the endpoint and queries above, then select Connect and poll.")
+
+
+
+# ---------------------------------------------------------------------------
+# Fortified Structural Resilience Index (F-SRI)
+# Separate from Prometheus Service SRI and the traffic-only proxy.
+# ---------------------------------------------------------------------------
+st.divider()
+st.header("Fortified Structural Resilience Index (F-SRI)")
+st.caption("Channel-level resilience score. The composite is withheld until all five dimensions have valid evidence.")
+with st.expander("Model, weights and boundary rules", expanded=False):
+    st.markdown("""
+    **Weighted geometric composite:** F-SRI = 100 × C_data × product(S_i ** w_i).
+    Weights: structure 0.25, dynamics 0.25, operations 0.20, adaptation 0.20, audience 0.10.
+    Each dimension is in [0,1]. Missing values are never replaced by zero. C_data=1 only when all five dimensions pass their evidence gates.
+    
+    Dynamic health: 1 for rho<=0.70; (1-rho)/0.30 for 0.70<rho<1; 0 for rho>=1.
+    Structure: 0.4 normalized seven-pillar entropy + 0.3 normalized HHI diversity + 0.3 top-three diversification.
+    Operations: four-signal health against declared SLOs. Adaptation: retained output, recovery and breadth under observed stress. Audience: subscriber conversion and returning-viewer share against declared targets.
+    """)
+st.subheader("1 · Evidence uploads")
+st.write("Upload complete, same-window datasets. The built-in six-video sample is not accepted as a full catalogue.")
+f_video = st.file_uploader("Complete video catalogue CSV", type="csv", key="fsri_video", help="Required: video_id, pillar, views. Include every public video in the measurement window.")
+full_catalogue = st.checkbox("I confirm this file contains the complete channel video catalogue for the selected window.", key="fsri_full_catalogue")
+f_states = st.file_uploader("Six-state daily time series CSV", type="csv", key="fsri_states", help="Required: R,T,C,D,A,B. All normalized to [0,1], time ordered.")
+f_ops = st.file_uploader("Four-golden-signals telemetry CSV", type="csv", key="fsri_ops", help="Required: traffic_rps, latency_ms, error_rate_pct, saturation_pct.")
+f_adapt = st.file_uploader("Observed disturbance/recovery CSV", type="csv", key="fsri_adapt", help="Required: retained_output_pct, recovery_days, breadth_retained_pct.")
+f_audience = st.file_uploader("Audience sustainability CSV", type="csv", key="fsri_audience", help="Required: subscribers_gained, views, returning_viewers, total_viewers.")
+
+st.subheader("2 · Declared targets")
+g1,g2,g3=st.columns(3)
+with g1:
+    fsri_latency_limit=st.number_input("p95 latency ceiling (ms)",min_value=1.0,value=1000.0,key="fsri_latency")
+    fsri_error_limit=st.number_input("Error ceiling (%)",min_value=0.01,value=1.0,key="fsri_error")
+with g2:
+    fsri_sat_limit=st.number_input("Saturation ceiling (%)",min_value=1.0,max_value=100.0,value=80.0,key="fsri_sat")
+    fsri_traffic_floor=st.number_input("Healthy traffic floor (req/s)",min_value=0.0,value=1.0,key="fsri_traffic")
+with g3:
+    fsri_recovery_target=st.number_input("Recovery target (days)",min_value=1.0,value=14.0,key="fsri_recovery")
+    fsri_sub_target=st.number_input("Subscriber target per 1,000 views",min_value=0.01,value=1.0,key="fsri_subtarget")
+    fsri_return_target=st.number_input("Returning-viewer target (%)",min_value=0.1,max_value=100.0,value=30.0,key="fsri_returntarget")
+
+def _fsri_num(frame, col):
+    return pd.to_numeric(frame[col], errors="coerce").replace([np.inf,-np.inf],np.nan)
+def _fsri_clip(x):
+    return float(np.clip(float(x),0.0,1.0))
+
+fsri_scores={}
+fsri_reasons={}
+fsri_evidence={}
+
+# Structural diversity requires full-catalogue attestation and all seven pillar labels.
+if f_video is not None:
+    fv=pd.read_csv(f_video)
+    if {"video_id","pillar","views"}.issubset(fv.columns):
+        fv["views"]=_fsri_num(fv,"views")
+        valid=fv.dropna(subset=["views","pillar"])
+        valid=valid[valid.views>=0]
+        mapped=set(valid.pillar.astype(str))
+        if full_catalogue and len(valid)>0 and set(PILLARS).issubset(mapped) and len(valid)==len(fv):
+            pv=valid.groupby("pillar").views.sum().reindex(PILLARS,fill_value=0).astype(float)
+            denom=float(pv.sum())
+            if denom>0:
+                ps=pv/denom
+                pos=ps[ps>0]
+                hn=float(-(pos*np.log(pos)).sum()/np.log(7))
+                hhi=float((ps**2).sum())
+                hhi_div=float(np.clip((1-hhi)/(1-1/7),0,1))
+                c3=float(valid.nlargest(3,"views").views.sum()/denom)
+                top3_div=float(1-np.clip(c3,0,1))
+                fsri_scores["Structural diversity"]=0.4*_fsri_clip(hn)+0.3*hhi_div+0.3*top3_div
+                fsri_evidence["Structural diversity"]=f"Full catalogue: {len(valid)} videos; entropy {hn:.3f}; HHI {hhi:.3f}; top-three share {c3:.1%}."
+            else: fsri_reasons["Structural diversity"]="Catalogue has zero total views."
+        else: fsri_reasons["Structural diversity"]="Requires full-catalogue confirmation, all seven named pillars, complete rows and valid views."
+    else: fsri_reasons["Structural diversity"]="CSV schema missing video_id, pillar or views."
+else: fsri_reasons["Structural diversity"]="Upload the complete video catalogue."
+
+# Dynamic stability: estimate six-state one-step linear map from normalized series.
+if f_states is not None:
+    stf=pd.read_csv(f_states)
+    state_cols=["R","T","C","D","A","B"]
+    if set(state_cols).issubset(stf.columns):
+        X=stf[state_cols].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan)
+        if X.notna().all().all() and len(X)>=31 and ((X>=0)&(X<=1)).all().all():
+            xa=X.to_numpy(float)
+            A=np.linalg.lstsq(np.column_stack([xa[:-1],np.ones(len(xa)-1)]),xa[1:],rcond=None)[0][:6,:].T
+            rho=float(np.max(np.abs(np.linalg.eigvals(A))))
+            if np.isfinite(rho):
+                dyn=1.0 if rho<=0.70 else (1.0-rho)/0.30 if rho<1.0 else 0.0
+                fsri_scores["Dynamic stability"]=_fsri_clip(dyn)
+                fsri_evidence["Dynamic stability"]=f"{len(X)} rows; estimated rho(J)={rho:.4f}; exploratory transition fit."
+            else: fsri_reasons["Dynamic stability"]="Eigenvalue calculation was non-finite."
+        else: fsri_reasons["Dynamic stability"]="Requires at least 31 complete rows, all six states finite and within [0,1]."
+    else: fsri_reasons["Dynamic stability"]="CSV must contain R,T,C,D,A,B."
+else: fsri_reasons["Dynamic stability"]="Upload a normalized six-state time series."
+
+# Operational reliability: mean four-signal health over valid telemetry rows.
+if f_ops is not None:
+    fo=pd.read_csv(f_ops)
+    req=["traffic_rps","latency_ms","error_rate_pct","saturation_pct"]
+    if set(req).issubset(fo.columns):
+        z=fo[req].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan).dropna()
+        if len(z)>0 and (z>=0).all().all() and (z.error_rate_pct<=100).all() and (z.saturation_pct<=100).all():
+            ht=np.clip(z.traffic_rps/fsri_traffic_floor,0,1) if fsri_traffic_floor>0 else np.ones(len(z))
+            hl=np.clip(1-z.latency_ms/fsri_latency_limit,0,1)
+            he=np.clip(1-z.error_rate_pct/fsri_error_limit,0,1)
+            hs=np.clip(1-z.saturation_pct/fsri_sat_limit,0,1)
+            fsri_scores["Operational reliability"]=float(np.mean((ht+hl+he+hs)/4))
+            fsri_evidence["Operational reliability"]=f"{len(z)} valid rows; configured four-signal thresholds applied."
+        else: fsri_reasons["Operational reliability"]="No valid rows or invalid values; percentages must be 0–100 and signals non-negative."
+    else: fsri_reasons["Operational reliability"]="CSV must contain traffic_rps, latency_ms, error_rate_pct, saturation_pct."
+else: fsri_reasons["Operational reliability"]="Upload four-golden-signals telemetry."
+
+# Adaptation: measured stress-test outcomes.
+if f_adapt is not None:
+    fa=pd.read_csv(f_adapt)
+    req=["retained_output_pct","recovery_days","breadth_retained_pct"]
+    if set(req).issubset(fa.columns):
+        z=fa[req].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan).dropna()
+        if len(z)>0 and (z[["retained_output_pct","breadth_retained_pct"]]>=0).all().all() and (z[["retained_output_pct","breadth_retained_pct"]]<=100).all().all() and (z.recovery_days>=0).all():
+            rr=np.clip(z.retained_output_pct/100,0,1)
+            rec=np.clip(1-z.recovery_days/fsri_recovery_target,0,1)
+            br=np.clip(z.breadth_retained_pct/100,0,1)
+            fsri_scores["Adaptive resilience"]=float(np.mean(0.4*rr+0.3*rec+0.3*br))
+            fsri_evidence["Adaptive resilience"]=f"{len(z)} observed stress tests; recovery target {fsri_recovery_target:g} days."
+        else: fsri_reasons["Adaptive resilience"]="Invalid stress values; retained output/breadth 0–100%, recovery days non-negative."
+    else: fsri_reasons["Adaptive resilience"]="CSV must contain retained_output_pct, recovery_days, breadth_retained_pct."
+else: fsri_reasons["Adaptive resilience"]="Upload observed stress-test outcomes."
+
+# Audience sustainability: target-normalized subscriber conversion and returning audience.
+if f_audience is not None:
+    fan=pd.read_csv(f_audience)
+    req=["subscribers_gained","views","returning_viewers","total_viewers"]
+    if set(req).issubset(fan.columns):
+        z=fan[req].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan).dropna()
+        if len(z)>0 and (z>=0).all().all() and (z.views>0).all() and (z.total_viewers>0).all() and (z.returning_viewers<=z.total_viewers).all():
+            conv=(z.subscribers_gained/z.views)*1000
+            returning=z.returning_viewers/z.total_viewers*100
+            cscore=np.clip(conv/fsri_sub_target,0,1)
+            bscore=np.clip(returning/fsri_return_target,0,1)
+            fsri_scores["Audience sustainability"]=float(np.mean((cscore+bscore)/2))
+            fsri_evidence["Audience sustainability"]=f"{len(z)} periods; declared conversion and returning-viewer targets applied."
+        else: fsri_reasons["Audience sustainability"]="Invalid values; views/total_viewers positive and returning_viewers <= total_viewers required."
+    else: fsri_reasons["Audience sustainability"]="CSV must contain subscribers_gained, views, returning_viewers, total_viewers."
+else: fsri_reasons["Audience sustainability"]="Upload subscriber and returning-viewer data."
+
+st.subheader("3 · Five-dimension scorecard")
+dimensions=[("Structural diversity",0.25),("Dynamic stability",0.25),("Operational reliability",0.20),("Adaptive resilience",0.20),("Audience sustainability",0.10)]
+rows=[]
+for name,weight in dimensions:
+    val=fsri_scores.get(name)
+    rows.append({"Dimension":name,"Weight":f"{weight:.0%}","Score":f"{100*val:.1f}/100" if val is not None else "Not scoreable","Evidence / gate":fsri_evidence.get(name,fsri_reasons.get(name,""))})
+st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
+coverage=len(fsri_scores)/5
+st.metric("Evidence coverage",f"{coverage:.0%}",help="Share of dimensions that passed their evidence and validity gates.")
+if len(fsri_scores)==5:
+    log_score=sum(w*np.log(max(fsri_scores[name],1e-12)) for name,w in dimensions)
+    fscore=float(100*np.exp(log_score))
+    st.success("All five dimensions passed the evidence gate. Composite F-SRI is available.")
+    a,b=st.columns(2)
+    a.metric("Fortified Channel F-SRI",f"{fscore:.1f}/100")
+    b.metric("Data confidence gate","100%")
+    st.progress(float(np.clip(fscore/100,0,1)))
+    band="Highly resilient" if fscore>=90 else "Resilient" if fscore>=75 else "Moderately resilient" if fscore>=60 else "Structurally vulnerable" if fscore>=40 else "Critical resilience weakness"
+    st.info(f"Proposed management band: **{band}**. Bands are provisional.")
+else:
+    st.warning(f"Composite F-SRI withheld: {5-len(fsri_scores)} of 5 dimensions are not yet scoreable.")
+    for name,weight in dimensions:
+        if name not in fsri_scores: st.write(f"**{name}:** {fsri_reasons.get(name,'Evidence unavailable')}")
+st.caption("F-SRI is channel-level. Prometheus Service SRI is separate. The fitted six-state spectral estimate is exploratory until residual, stationarity and out-of-sample validation are completed.")
