@@ -14,15 +14,15 @@ SCOPES = [
 
 def credentials_from_env():
     import os
-    required = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "YOUTUBE_READONLY_REFRESH_TOKEN"]
+    required = ["YOUTUBE_READONLY_CLIENT_ID", "YOUTUBE_READONLY_CLIENT_SECRET", "YOUTUBE_READONLY_REFRESH_TOKEN"]
     missing = [key for key in required if not os.getenv(key)]
     if missing:
         raise RuntimeError("Missing YouTube read-only OAuth configuration: " + ", ".join(missing))
     return Credentials(
         None, refresh_token=os.environ["YOUTUBE_READONLY_REFRESH_TOKEN"],
         token_uri="https://oauth2.googleapis.com/token",
-        client_id=os.environ["GOOGLE_CLIENT_ID"],
-        client_secret=os.environ["GOOGLE_CLIENT_SECRET"], scopes=SCOPES,
+        client_id=os.environ["YOUTUBE_READONLY_CLIENT_ID"],
+        client_secret=os.environ["YOUTUBE_READONLY_CLIENT_SECRET"], scopes=SCOPES,
     )
 
 
