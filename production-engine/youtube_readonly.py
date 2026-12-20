@@ -70,7 +70,7 @@ def fetch_snapshot(channel_expected: str, days: int = 90, max_videos: int = 1000
                 "description": snippet.get("description", ""),
                 "tags": snippet.get("tags", []),
                 "language": snippet.get("defaultLanguage") or snippet.get("defaultAudioLanguage") or "unknown",
-                "format": "short" if _duration_seconds(duration) <= 60 else "long",
+                "format": "short_candidate" if _duration_seconds(duration) <= 180 else "long",
                 "published_at": snippet.get("publishedAt"),
                 "views": int(stats.get("viewCount", 0)),
                 "likes": int(stats["likeCount"]) if "likeCount" in stats else None,
