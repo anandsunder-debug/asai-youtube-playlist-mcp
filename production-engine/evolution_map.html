@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ASAI · Living Content Universe</title>
+<style>
+:root{color-scheme:dark;--bg:#090d18;--panel:#121a2b;--line:#29344b;--muted:#9ba9c3;--gold:#e8c878;--cyan:#76d6df;--violet:#b8a2ff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0%,#17243c,var(--bg) 65%);color:#edf2ff;font:15px system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:22px 16px 48px}header{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h1{font-size:clamp(25px,5vw,42px);margin:4px 0}p{color:var(--muted);line-height:1.55}.eyebrow{color:var(--gold);letter-spacing:.16em;text-transform:uppercase;font-size:11px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0}.metric,.panel{background:#111a2bdc;border:1px solid var(--line);border-radius:15px;padding:14px}.metric b{display:block;font-size:25px;color:var(--gold)}.metric span{color:var(--muted);font-size:12px}
+.panel{margin:14px 0}.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}input,button{font:inherit;border-radius:9px;padding:10px;border:1px solid var(--line);background:#0b1220;color:#edf2ff}button{background:#273653;cursor:pointer}button:hover{border-color:var(--gold)}small,.muted{color:var(--muted)}
+#map{width:100%;height:520px;display:block;background:radial-gradient(circle at center,#17243a55,transparent 65%);border-radius:12px}
+.node{cursor:pointer}.node text{font-size:11px;fill:#eaf0ff;pointer-events:none}.edge{stroke:#536580;stroke-opacity:.55;stroke-width:1.2}.tag{fill:#173c50;stroke:var(--cyan);stroke-width:2}.content{fill:#453a25;stroke:var(--gold);stroke-width:1.5}
+#details{white-space:pre-wrap;color:#dce5f8;font-size:13px}.empty{padding:55px 20px;text-align:center;color:var(--muted)}.empty strong{display:block;color:#e8c878;font-size:19px;margin-bottom:8px}
+@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}#map{height:430px}}
+</style></head><body><main>
+<header><div><div class="eyebrow">ASAI × IRISSA · Evolution Engine</div><h1>The Living Content Universe</h1><p>Discover the structure ASAI has built — and the directions it may grow into.</p></div><div class="eyebrow">SHADOW MODE · READ ONLY</div></header>
+<section class="grid">
+<div class="metric"><b id="count">—</b><span>Content nodes</span></div><div class="metric"><b id="themes">—</b><span>Theme clusters</span></div><div class="metric"><b id="edges">—</b><span>Theme connections</span></div><div class="metric"><b id="ideas">—</b><span>Emergent hypotheses</span></div>
+</section>
+<section class="panel"><div class="toolbar"><label for="dataset">Load authorized content observations (JSON)</label><input id="dataset" type="file" accept=".json,application/json"><button id="analyze">Analyze universe</button></div><p class="muted">Expected JSON: an array of records with content_id, title, tags, language, format, views, engaged_views, avg_viewed_pct and subscribers. Data is processed by the authenticated engine; no sample channel data is fabricated.</p><div id="status" class="muted">Waiting for an authorized dataset.</div></section>
+<section class="panel"><div class="eyebrow">STRUCTURAL MAP</div><svg id="map" viewBox="0 0 1000 520" role="img" aria-label="Content and theme relationship graph"><g id="links"></g><g id="nodes"></g></svg><div class="empty" id="empty"><strong>The universe is waiting to be observed.</strong>Connect verified channel observations to reveal ASAI's real content clusters.</div></section>
+<section class="panel"><div class="eyebrow">EMERGENCE RADAR</div><h2>What could ASAI become next?</h2><div id="opportunities" class="muted">No hypotheses until real observations are analyzed.</div></section>
+<section class="panel"><div class="eyebrow">SELECTED NODE</div><div id="details" class="muted">Select a node on the map to inspect its evidence.</div></section>
+<section class="panel"><div class="eyebrow">GOVERNANCE</div><p>IRISSA may discover and propose. It cannot spend money, generate paid media, publish, schedule, change channel settings or deploy production policy from this map. Every opportunity is a hypothesis, not a proven prediction.</p></section>
+</main>
+<script>
+let current=null;
+const $=id=>document.getElementById(id);
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function render(result){
+ current=result;const g=result.universe;
+ $("count").textContent=g.content_count;$("themes").textContent=g.tag_nodes.length;$("edges").textContent=g.edges.length;$("ideas").textContent=result.opportunities.length;
+ $("empty").style.display=g.content_count?"none":"block";
+ const svgNS="http://www.w3.org/2000/svg",links=$("links"),nodes=$("nodes");links.innerHTML="";nodes.innerHTML="";
+ const W=1000,H=520,cx=500,cy=260,tagPos={},contentPos={};
+ g.tag_nodes.forEach((t,i)=>{const angle=2*Math.PI*i/Math.max(1,g.tag_nodes.length)-Math.PI/2;tagPos[t.tag]={x:cx+190*Math.cos(angle),y:cy+170*Math.sin(angle)};});
+ g.nodes.forEach((n,i)=>{const angle=2*Math.PI*i/Math.max(1,g.nodes.length)-Math.PI/2;contentPos[n.content_id]={x:cx+390*Math.cos(angle),y:cy+215*Math.sin(angle)};});
+ function line(a,b){const e=document.createElementNS(svgNS,"line");e.setAttribute("x1",a.x);e.setAttribute("y1",a.y);e.setAttribute("x2",b.x);e.setAttribute("y2",b.y);e.setAttribute("class","edge");links.appendChild(e);}
+ g.nodes.forEach(n=>n.tags.forEach(t=>{if(tagPos[t])line(contentPos[n.content_id],tagPos[t]);}));
+ g.edges.forEach(e=>{if(tagPos[e.source]&&tagPos[e.target])line(tagPos[e.source],tagPos[e.target]);});
+ function circle(pos,r,cls,label,data){const group=document.createElementNS(svgNS,"g");group.setAttribute("class","node");const c=document.createElementNS(svgNS,"circle");c.setAttribute("cx",pos.x);c.setAttribute("cy",pos.y);c.setAttribute("r",r);c.setAttribute("class",cls);group.appendChild(c);const t=document.createElementNS(svgNS,"text");t.setAttribute("x",pos.x);t.setAttribute("y",pos.y+r+14);t.setAttribute("text-anchor","middle");t.textContent=label.length>25?label.slice(0,22)+"…":label;group.appendChild(t);group.addEventListener("click",()=>{$("details").textContent=JSON.stringify(data,null,2);});nodes.appendChild(group);}
+ g.tag_nodes.forEach(t=>circle(tagPos[t.tag],Math.min(24,12+Math.log2(t.content_count+1)*4),"tag",t.tag,t));
+ g.nodes.forEach(n=>circle(contentPos[n.content_id],7,"content",n.title,n));
+ $("opportunities").innerHTML=result.opportunities.length?result.opportunities.map(o=>'<div style="padding:12px 0;border-bottom:1px solid #29344b"><b>'+esc(o.theme)+'</b> · '+esc(o.confidence)+' confidence · score '+esc(o.score)+'<p>'+esc(o.hypothesis)+'</p><small>Evidence: '+esc(o.supporting_content_ids.join(", "))+' · '+esc(o.support_count)+' items</small></div>').join(""):"No theme currently meets the minimum evidence threshold.";
+ $("status").textContent="Analysis complete. "+g.content_count+" unique content records processed. This is a corpus-level structural view, not a global trend forecast.";
+}
+$("analyze").addEventListener("click",async()=>{
+ const f=$("dataset").files[0];if(!f){$("status").textContent="Choose a JSON dataset first.";return;}
+ try{const data=JSON.parse(await f.text());if(!Array.isArray(data))throw Error("JSON root must be an array of content records.");
+ $("status").textContent="Analyzing locally…";const response=await fetch("/api/irissa/evolution/evaluate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({records:data})});
+ const result=await response.json();if(!response.ok)throw Error(result.detail||"Analysis failed");render(result);
+ }catch(e){$("status").textContent="Could not analyze dataset: "+e.message;}
+});
+</script></body></html>
