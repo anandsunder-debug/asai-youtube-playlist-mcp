@@ -645,6 +645,134 @@ def _live_fscore(history):
                    0.15*components["Anti-concentration"])
     return float(score), components
 
+
+# IRISSA APPROVAL-GATED ACTION ENGINE
+import sqlite3, json, hashlib
+
+CONTROL_DB = BASE / "irissa_control_room.db"
+ACTIVE_EVENT_STATES = ("pending_approval", "executed")
+
+def _control_db():
+    conn = sqlite3.connect(str(CONTROL_DB), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("""CREATE TABLE IF NOT EXISTS control_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT NOT NULL,
+        rule_id TEXT NOT NULL, severity TEXT NOT NULL, title TEXT NOT NULL,
+        evidence TEXT NOT NULL, proposed_action TEXT NOT NULL, status TEXT NOT NULL,
+        first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+        occurrences INTEGER NOT NULL DEFAULT 1, decision_by TEXT,
+        decision_at TEXT, execution_result TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS control_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER NOT NULL,
+        timestamp TEXT NOT NULL, actor TEXT NOT NULL, operation TEXT NOT NULL,
+        detail TEXT NOT NULL)""")
+    conn.commit()
+    return conn
+
+def _audit(conn, event_id, actor, operation, detail):
+    conn.execute("INSERT INTO control_audit(event_id,timestamp,actor,operation,detail) VALUES(?,?,?,?,?)",
+        (event_id, datetime.now(timezone.utc).isoformat(), actor, operation, str(detail)))
+
+def _raise_control_event(rule_id, severity, title, evidence, proposed_action, context="channel"):
+    now = datetime.now(timezone.utc).isoformat()
+    fingerprint = hashlib.sha256((rule_id + "|" + context).encode()).hexdigest()
+    conn = _control_db()
+    row = conn.execute("SELECT id FROM control_events WHERE fingerprint=? AND status IN (?,?) ORDER BY id DESC LIMIT 1",
+        (fingerprint, *ACTIVE_EVENT_STATES)).fetchone()
+    if row:
+        conn.execute("UPDATE control_events SET last_seen=?, occurrences=occurrences+1, evidence=? WHERE id=?",
+            (now, str(evidence), row["id"]))
+        _audit(conn, row["id"], "system", "evidence_updated", evidence)
+    else:
+        cur = conn.execute("""INSERT INTO control_events
+            (fingerprint,rule_id,severity,title,evidence,proposed_action,status,first_seen,last_seen)
+            VALUES(?,?,?,?,?,?,?,?,?)""",
+            (fingerprint,rule_id,severity,title,str(evidence),proposed_action,"pending_approval",now,now))
+        _audit(conn, cur.lastrowid, "system", "event_created", title + "; " + str(evidence))
+    conn.commit()
+    conn.close()
+
+def _decide_control_event(event_id, decision):
+    conn = _control_db()
+    row = conn.execute("SELECT * FROM control_events WHERE id=?", (event_id,)).fetchone()
+    if not row or row["status"] != "pending_approval":
+        conn.close()
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    if decision == "approve":
+        result = {"type":"internal_work_item","title":row["title"],
+                  "action":row["proposed_action"],"source_event":event_id,
+                  "execution":"Recorded in the IRISSA audit ledger only."}
+        conn.execute("UPDATE control_events SET status='executed',decision_by='dashboard_owner',decision_at=?,execution_result=? WHERE id=?",
+            (now,json.dumps(result),event_id))
+        _audit(conn,event_id,"dashboard_owner","approved_and_executed",json.dumps(result))
+    elif decision == "dismiss":
+        conn.execute("UPDATE control_events SET status='dismissed',decision_by='dashboard_owner',decision_at=? WHERE id=?",
+            (now,event_id))
+        _audit(conn,event_id,"dashboard_owner","dismissed","Owner rejected proposed action.")
+    conn.commit()
+    conn.close()
+
+def _evaluate_live_rules(history, interval_seconds):
+    if len(history) < 5:
+        return
+    totals = [sum(x.values()) for x in history]
+    velocities = [max(0,totals[i]-totals[i-1])*60.0/max(1,interval_seconds) for i in range(1,len(totals))]
+    if len(velocities) < 4:
+        return
+    baseline = float(np.median(velocities[:-1]))
+    current = float(velocities[-1])
+    if baseline >= 1.0 and current < 0.5*baseline:
+        _raise_control_event("LIVE-REACH-DECLINE","high","Monitored view velocity has declined",
+            f"Current {current:.2f} views/min is below 50% of preceding median {baseline:.2f} views/min.",
+            "Review recent distribution, compare video-level reach, and prepare a recovery content plan.","monitored_sample")
+    elif baseline >= 1.0 and current > 2.5*baseline:
+        _raise_control_event("LIVE-BREAKOUT","medium","Unusual monitored view-velocity increase",
+            f"Current {current:.2f} views/min exceeds 2.5x preceding median {baseline:.2f} views/min.",
+            "Review breakout video topic and format; consider a related follow-up.","monitored_sample")
+
+def _control_room_panel():
+    st.subheader("Metric-driven action queue")
+    st.caption("Rules create events automatically. Proposed actions remain blocked until owner approval.")
+    conn = _control_db()
+    pending = conn.execute("SELECT * FROM control_events WHERE status='pending_approval' ORDER BY first_seen DESC").fetchall()
+    recent = conn.execute("SELECT * FROM control_events ORDER BY id DESC LIMIT 20").fetchall()
+    audit = conn.execute("SELECT * FROM control_audit ORDER BY id DESC LIMIT 50").fetchall()
+    counts = {x["status"]:x["n"] for x in conn.execute("SELECT status,COUNT(*) n FROM control_events GROUP BY status").fetchall()}
+    conn.close()
+    a,b,c,d = st.columns(4)
+    a.metric("Awaiting approval",counts.get("pending_approval",0))
+    b.metric("Executed work items",counts.get("executed",0))
+    c.metric("Dismissed",counts.get("dismissed",0))
+    d.metric("Total events",sum(counts.values()))
+    if pending:
+        for ev in pending:
+            with st.container(border=True):
+                st.markdown("**" + ev["title"] + "**")
+                st.caption(ev["severity"].upper()+" · "+ev["rule_id"]+" · Event #"+str(ev["id"])+" · "+str(ev["occurrences"])+" poll(s)")
+                st.write(ev["evidence"])
+                st.write("Proposed action: " + ev["proposed_action"])
+                left,right = st.columns(2)
+                if left.button("Approve & execute",key="approve_"+str(ev["id"]),type="primary",use_container_width=True):
+                    _decide_control_event(ev["id"],"approve")
+                    st.success("Approved; internal work item and audit entry recorded.")
+                    st.rerun()
+                if right.button("Dismiss",key="dismiss_"+str(ev["id"]),use_container_width=True):
+                    _decide_control_event(ev["id"],"dismiss")
+                    st.info("Dismissed and audited.")
+                    st.rerun()
+    else:
+        st.info("No actions awaiting approval.")
+    with st.expander("Event history and audit ledger"):
+        if recent:
+            st.dataframe(pd.DataFrame([{"Event":x["id"],"Rule":x["rule_id"],"Severity":x["severity"],"Status":x["status"],
+                "Occurrences":x["occurrences"],"First seen":x["first_seen"],"Last seen":x["last_seen"],
+                "Decision":x["decision_by"] or "—","Proposed action":x["proposed_action"]} for x in recent]),
+                use_container_width=True,hide_index=True)
+        if audit:
+            st.dataframe(pd.DataFrame([dict(x) for x in audit]),use_container_width=True,hide_index=True)
+    st.warning("Approved actions currently create internal work items only. They do not publish videos, edit playlists, change channel settings, or call external services.")
+
 @st.fragment(run_every=live_interval)
 def _live_pulse_panel():
     if not live_key:
@@ -676,6 +804,7 @@ def _live_pulse_panel():
         st.session_state[state_key].append({"timestamp": now, "counts": counts, "deltas": deltas})
         st.session_state[state_key] = st.session_state[state_key][-20:]
         history = [x["counts"] for x in st.session_state[state_key]]
+        _evaluate_live_rules(history, live_interval)
         score, parts = _live_fscore(history)
         total_views = int(stats["views"].sum())
         m1,m2,m3,m4 = st.columns(4)
@@ -716,5 +845,8 @@ def _live_pulse_panel():
         st.error(f"Live polling unavailable: {exc}")
 
 _live_pulse_panel()
+
+st.divider()
+_control_room_panel()
 
 st.caption("Verified Channel F-SRI remains in the YouTube Analytics section above and requires processed private Analytics data. The live proxy is intentionally separate.")
