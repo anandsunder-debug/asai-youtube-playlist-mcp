@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 import requests
 from youtube_analytics_agent import fetch_channel_reports
+from evolution_engine import ensure_schema as ensure_evolution_schema, build_proposals, validate_proposal, record_observation
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1032,6 +1033,69 @@ def _control_room_panel():
     c.metric("Resolved",counts.get("resolved",0))
     d.metric("Dismissed",counts.get("dismissed",0))
     e.metric("All events",sum(counts.values()))
+
+    with st.expander("IRISSA Evolution Engine · self-improvement loop", expanded=True):
+        st.markdown("**Observe → Learn → Propose → Sandbox validate → Owner review → Promote → Measure → Roll back**")
+        st.caption("Current mode: shadow learning. The engine learns from incident and audit history, creates bounded improvement proposals and validates safety invariants. It does not rewrite source code, change live thresholds or deploy itself.")
+        conn = _control_db()
+        ensure_evolution_schema(conn)
+        evolution_rows = conn.execute("SELECT * FROM evolution_proposals ORDER BY id DESC LIMIT 20").fetchall()
+        x1,x2,x3 = st.columns(3)
+        x1.metric("Evolution proposals",conn.execute("SELECT COUNT(*) FROM evolution_proposals").fetchone()[0])
+        x2.metric("Awaiting review",conn.execute("SELECT COUNT(*) FROM evolution_proposals WHERE status IN ('shadow','validated')").fetchone()[0])
+        x3.metric("Approved for engineering",conn.execute("SELECT COUNT(*) FROM evolution_proposals WHERE status='approved_for_implementation'").fetchone()[0])
+        conn.close()
+        if st.button("Learn from incident history · generate proposals",key="irissa_evolve",type="primary"):
+            conn=_control_db()
+            ensure_evolution_schema(conn)
+            ids,evidence=build_proposals(conn)
+            record_observation(conn,"control_room","evolution_analysis",{"created_proposal_ids":ids,"evidence":evidence})
+            _audit(conn,0,"EvolutionEngine","proposal_generation",json.dumps({"proposal_ids":ids,"sample_size":evidence["sample_size"]}))
+            conn.commit()
+            conn.close()
+            if ids: st.success("Created "+str(len(ids))+" improvement proposal(s) in shadow mode.")
+            else: st.info("No new proposal met the minimum evidence criteria. More operational history is needed.")
+            st.rerun()
+        conn=_control_db()
+        ensure_evolution_schema(conn)
+        proposals=conn.execute("SELECT * FROM evolution_proposals ORDER BY id DESC LIMIT 20").fetchall()
+        conn.close()
+        if proposals:
+            for proposal in proposals:
+                with st.container(border=True):
+                    st.markdown("**Evolution candidate #"+str(proposal["id"])+" · "+proposal["title"]+"**")
+                    st.caption(proposal["proposal_type"]+" · "+proposal["status"]+" · "+proposal["created_at"])
+                    st.write(proposal["rationale"])
+                    with st.expander("Evidence and candidate change"):
+                        st.json({"evidence":json.loads(proposal["evidence_json"]),"candidate":json.loads(proposal["candidate_json"])})
+                    if proposal["status"] in ("shadow","validated"):
+                        if st.button("Run sandbox safety validation",key="validate_evo_"+str(proposal["id"])):
+                            result=validate_proposal(proposal)
+                            conn=_control_db()
+                            conn.execute("UPDATE evolution_proposals SET validation_json=?,status=? WHERE id=?",
+                                (json.dumps(result),"validated" if result["passed"] else "rejected",proposal["id"]))
+                            _audit(conn,0,"EvolutionEngine","sandbox_validation",json.dumps({"proposal_id":proposal["id"],"result":result}))
+                            conn.commit()
+                            conn.close()
+                            st.success("Safety checks passed." if result["passed"] else "Safety validation failed.")
+                            st.json(result)
+                            st.rerun()
+                    if proposal["status"]=="validated" and proposal["validation_json"]:
+                        st.caption("Validation is a safety check, not proof of improved performance.")
+                        if st.button("Approve for engineering implementation",key="approve_evo_"+str(proposal["id"])):
+                            conn=_control_db()
+                            now=datetime.now(timezone.utc).isoformat()
+                            conn.execute("UPDATE evolution_proposals SET status='approved_for_implementation',approved_by='dashboard_owner',approved_at=? WHERE id=?",
+                                (now,proposal["id"]))
+                            _audit(conn,0,"dashboard_owner","evolution_proposal_approved",
+                                json.dumps({"proposal_id":proposal["id"],"note":"Approved for separate implementation review; no source or live policy changed."}))
+                            conn.commit()
+                            conn.close()
+                            st.success("Approved for engineering implementation review. No code or live configuration has been changed.")
+                            st.rerun()
+        else:
+            st.info("No evolution proposals yet. Generate one after IRISSA has accumulated enough incident history.")
+        st.warning("Hard boundary: the engine may learn and propose autonomously, but source-code changes, active policy promotion and production deployment require a reviewed change set, regression evidence and explicit owner approval. Rollback is mandatory.")
     if pending:
         for ev in pending:
             with st.container(border=True):
