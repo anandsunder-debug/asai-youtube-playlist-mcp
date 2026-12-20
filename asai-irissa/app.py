@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 import requests
 from youtube_analytics_agent import fetch_channel_reports
-from evolution_engine import ensure_schema as ensure_evolution_schema, build_proposals, validate_proposal, record_observation
+from evolution_engine import ensure_schema as ensure_evolution_schema, build_proposals, validate_proposal, record_observation, run_self_diagnostics, record_diagnostic_result
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1037,6 +1037,22 @@ def _control_room_panel():
     with st.expander("IRISSA Evolution Engine · self-improvement loop", expanded=True):
         st.markdown("**Observe → Learn → Propose → Sandbox validate → Owner review → Promote → Measure → Roll back**")
         st.caption("Current mode: shadow learning. The engine learns from incident and audit history, creates bounded improvement proposals and validates safety invariants. It does not rewrite source code, change live thresholds or deploy itself.")
+        st.caption("Self-maintenance cycle: inspect runtime → record health → learn from operational outcomes → propose a change → validate → request approval.")
+        if st.button("Run IRISSA self-diagnostics",key="irissa_self_diagnostics"):
+            conn=_control_db()
+            diagnostic=run_self_diagnostics(conn)
+            record_diagnostic_result(conn,diagnostic)
+            _audit(conn,0,"EvolutionEngine","self_diagnostics",json.dumps(diagnostic["summary"]))
+            conn.commit()
+            conn.close()
+            st.session_state["irissa_last_diagnostic"]=diagnostic
+        diagnostic=st.session_state.get("irissa_last_diagnostic")
+        if diagnostic:
+            status=diagnostic["status"]
+            if status=="healthy": st.success("IRISSA runtime checks passed.")
+            else: st.error("IRISSA runtime checks detected failures.")
+            st.json({"status":status,"summary":diagnostic["summary"],"checks":diagnostic["checks"]})
+
         conn = _control_db()
         ensure_evolution_schema(conn)
         evolution_rows = conn.execute("SELECT * FROM evolution_proposals ORDER BY id DESC LIMIT 20").fetchall()
