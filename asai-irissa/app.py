@@ -75,15 +75,6 @@ if daily_file:
     if "date" not in daily and "day" in daily: daily=daily.rename(columns={"day":"date"})
     daily_mode="Uploaded daily report"
 else: daily_mode="Stored 90-day daily baseline"
-golden=pd.read_csv(golden_file) if golden_file else pd.DataFrame()
-if not golden.empty:
-    required_golden={"latency_ms","error_rate_pct","saturation_pct"}
-    if not required_golden.issubset(golden.columns):
-        st.error("Golden-signals CSV requires latency_ms, error_rate_pct and saturation_pct (timestamp recommended).")
-        st.stop()
-    for c in ["latency_ms","error_rate_pct","saturation_pct"]:
-        golden[c]=pd.to_numeric(golden[c],errors="coerce")
-    golden=golden.dropna(subset=["latency_ms","error_rate_pct","saturation_pct"])
 
 # Clean values
 videos["pillar"]=videos.pillar.fillna("Needs review").astype(str)
@@ -238,449 +229,256 @@ st.caption("ASAI • IRISSA-inspired observability prototype • No YouTube cont
 
 
 st.divider()
-st.header("Live traffic pulse")
-st.caption("Near-live public video-counter polling. This observes video view-count changes, not YouTube Shorts-feed source attribution or viewer journeys. Google may cache or delay counters.")
-api_key=st.sidebar.text_input("YouTube Data API key",type="password",help="Use a restricted API key with YouTube Data API v3 enabled. It stays in this Streamlit session and is not saved.")
-poll_ids=videos[["video_id","title","pillar"]].drop_duplicates("video_id").head(50).copy()
-st.caption(f"Monitoring {len(poll_ids)} video nodes. Add the full catalogue CSV above to monitor more videos (up to 50 in this view).")
-if not api_key:
-    st.info("Enter a YouTube Data API v3 key in the sidebar to activate public-counter polling. Without a key, the live panel remains inactive rather than fabricating traffic.")
-else:
-    import requests, time
-    @st.fragment(run_every="60s")
-    def live_pulse():
-        ids=poll_ids.video_id.astype(str).tolist()
-        try:
-            response=requests.get("https://www.googleapis.com/youtube/v3/videos",
-                params={"part":"statistics","id":",".join(ids),"key":api_key},timeout=15)
-            response.raise_for_status()
-            payload=response.json()
-            counts={item["id"]:int(item.get("statistics",{}).get("viewCount",0)) for item in payload.get("items",[])}
-            now=time.time()
-            previous=st.session_state.get("asai_live_counts",{})
-            deltas={vid:max(0,counts.get(vid,0)-previous.get(vid,counts.get(vid,0))) for vid in ids}
-            st.session_state["asai_live_counts"]=counts
-            st.session_state["asai_live_seen_at"]=now
-            st.session_state["asai_live_deltas"]=deltas
-            frame=poll_ids.copy()
-            frame["views_now"]=frame.video_id.map(counts).fillna(0).astype(int)
-            frame["new_views_this_poll"]=frame.video_id.map(deltas).fillna(0).astype(int)
-            pillar_pulse=frame.groupby("pillar",as_index=False).agg(new_views=("new_views_this_poll","sum"),views_now=("views_now","sum"),videos=("video_id","count"))
-            total_delta=int(frame.new_views_this_poll.sum())
-            history=st.session_state.get("asai_sri_history",[])
-            pillar_delta={str(row["pillar"]):int(row["new_views"]) for _,row in pillar_pulse.iterrows()}
-            history.append({"time":now,"total_delta":total_delta,"pillar_delta":pillar_delta})
-            history=history[-20:]
-            st.session_state["asai_sri_history"]=history
-            rates=np.array([h["total_delta"] for h in history],dtype=float)
-            st.subheader("Four golden signals | live channel SRI")
-            traffic_rate=float(total_delta) # new views per polling interval (nominally 60s)
-            if len(history)>=3:
-                baseline_rate=float(np.median(rates[:-1])) if len(rates)>1 else 0.0
-                traffic_health=float(np.clip(1.0-abs(traffic_rate-baseline_rate)/max(4.0*baseline_rate,1.0),0,1))
-            else:
-                baseline_rate=0.0
-                traffic_health=None
-            if not golden.empty:
-                latest=golden.iloc[-1]
-                latency_ms=float(latest["latency_ms"])
-                error_pct=float(latest["error_rate_pct"])
-                saturation_pct=float(latest["saturation_pct"])
-                latency_health=float(np.clip(1.0-latency_ms/10000.0,0,1))
-                error_health=float(np.clip(1.0-error_pct/5.0,0,1))
-                saturation_health=float(np.clip(1.0-saturation_pct/100.0,0,1))
-            else:
-                latency_ms=error_pct=saturation_pct=None
-                latency_health=error_health=saturation_health=None
-            signals=[
-                ("Traffic",traffic_rate,traffic_health,"new views / poll"),
-                ("Latency",latency_ms,latency_health,"ms; requires supplied telemetry"),
-                ("Errors",error_pct,error_health,"%; requires supplied telemetry"),
-                ("Saturation",saturation_pct,saturation_health,"%; requires supplied telemetry")
-            ]
-            cols=st.columns(4)
-            for col,(name,value,health,unit) in zip(cols,signals):
-                if value is None:
-                    col.metric(name,"Not observed")
-                elif name=="Traffic":
-                    col.metric(name,f"{value:.0f}",help=unit)
-                elif name=="Latency":
-                    col.metric(name,f"{value:.0f} ms",help=unit)
-                else:
-                    col.metric(name,f"{value:.2f}%",help=unit)
-            if all(x is not None for x in [traffic_health,latency_health,error_health,saturation_health]):
-                sri_live=100.0*np.mean([traffic_health,latency_health,error_health,saturation_health])
-                strain_live=100.0-sri_live
-                s1,s2=st.columns(2)
-                s1.metric("Four-signal SRI",f"{sri_live:.1f}/100")
-                s2.metric("Channel strain",f"{strain_live:.1f}/100")
-                st.progress(float(np.clip(sri_live/100.0,0,1)))
-                st.session_state["asai_sri_last"]={"sri":sri_live,"strain":strain_live,"time":now}
-                st.caption("Provisional equal-weight SRI: mean of four normalized signal-health scores. Thresholds: latency 10,000 ms; error rate 5%; saturation 100%; traffic deviation from rolling poll baseline. Tune these to channel-specific SLOs. This is not a validated spectral-radius SRI.")
-            else:
-                st.warning("A complete four-golden-signals SRI is not yet measurable. Live traffic is observed, but latency, error rate and saturation telemetry have not been supplied. The dashboard will not substitute engagement or view concentration and call them service errors or capacity saturation.")
-            st.caption("Traffic uses public video-counter deltas. Latency, errors and saturation require actual telemetry uploaded in the sidebar; YouTube public view counters do not expose these three signals.")
-            a,b,c=st.columns(3)
-            a.metric("New views since prior poll",f"{total_delta:,}")
-            b.metric("Monitored public views",f"{int(frame.views_now.sum()):,}")
-            c.metric("Video nodes polled",len(counts))
-            st.caption("First poll establishes the baseline; deltas become meaningful from the second successful poll. Refresh interval: 60 seconds.")
-            fig=go.Figure()
-            maxv=max(1,int(pillar_pulse.new_views.max()) if len(pillar_pulse) else 1)
-            for _,row in pillar_pulse.iterrows():
-                fig.add_trace(go.Scatter(x=[0,float(row.new_views)],y=[row.pillar,row.pillar],mode="lines+markers",
-                    line=dict(width=5+16*float(row.new_views)/maxv),marker=dict(size=[8,14],color=["#64748b","#22c55e"]),
-                    name=row.pillar,hovertemplate=f"{row.pillar}<br>New views: {int(row.new_views):,}<br>Current views: {int(row.views_now):,}<extra></extra>"))
-            fig.update_layout(title="Incoming view-count pulse by mapped pillar",height=380,showlegend=False,xaxis_title="New views since previous poll",paper_bgcolor="rgba(0,0,0,0)")
-            st.plotly_chart(fig,use_container_width=True)
-            st.dataframe(frame[["title","pillar","views_now","new_views_this_poll"]].sort_values("new_views_this_poll",ascending=False),use_container_width=True,hide_index=True)
-            st.session_state["asai_live_last_error"]=None
-        except Exception as exc:
-            st.session_state["asai_live_last_error"]=str(exc)
-            st.error(f"Live polling failed: {exc}")
-    live_pulse()
-
-
-# Prometheus-backed live four-golden-signals SRI
-import os
-st.divider()
-st.header("Prometheus live SRI | four golden signals")
-st.caption("Queries your Prometheus HTTP API every 30 seconds. Configure the endpoint and PromQL to match your instrumentation. This is an operational SRI proxy, not a YouTube Analytics feed.")
-with st.sidebar:
-    st.divider()
-    st.subheader("Prometheus connection")
-    prom_url=st.text_input("Prometheus base URL",value=os.getenv("PROMETHEUS_URL",""),placeholder="https://prometheus.example.com")
-    prom_token=os.getenv("PROMETHEUS_BEARER_TOKEN","")
-    st.caption("Bearer token is read from Render environment variables; it is never displayed.")
-    st.subheader("PromQL queries")
-    q_traffic=st.text_input("Traffic (requests/sec)",value='sum(rate(http_requests_total[5m]))')
-    q_latency=st.text_input("Latency (p95 seconds)",value='histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))')
-    q_errors=st.text_input("Errors (%)",value='100 * sum(rate(http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 1)')
-    q_saturation=st.text_input("Saturation (%)",value='100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])))')
-    st.subheader("SLO thresholds")
-    latency_limit=st.number_input("p95 latency limit (ms)",min_value=1.0,value=1000.0,step=100.0)
-    error_limit=st.number_input("Error-rate limit (%)",min_value=0.01,value=1.0,step=0.1)
-    saturation_limit=st.number_input("Saturation limit (%)",min_value=1.0,max_value=100.0,value=80.0,step=5.0)
-
-if not prom_url.strip():
-    st.info("Add PROMETHEUS_URL in Render Environment (or enter the endpoint in the sidebar) to activate Prometheus polling. Optional authentication: set PROMETHEUS_BEARER_TOKEN in Render Environment.")
-else:
-    import requests, time
-    @st.fragment(run_every="30s")
-    def prometheus_sri():
-        base=prom_url.strip().rstrip("/")
-        headers={"Authorization":f"Bearer {prom_token}"} if prom_token else {}
-        queries={"Traffic":q_traffic,"Latency p95":q_latency,"Errors":q_errors,"Saturation":q_saturation}
-        try:
-            values={}
-            for label,query in queries.items():
-                resp=requests.get(base+"/api/v1/query",params={"query":query},headers=headers,timeout=12)
-                resp.raise_for_status()
-                payload=resp.json()
-                if payload.get("status")!="success":
-                    raise RuntimeError(f"Prometheus query failed for {label}: {payload}")
-                result=payload.get("data",{}).get("result",[])
-                if not result:
-                    raise RuntimeError(f"No series returned for {label}. Check the metric name/PromQL.")
-                values[label]=float(result[0]["value"][1])
-            traffic_value=values["Traffic"]
-            latency_ms=values["Latency p95"]*1000.0
-            error_pct=values["Errors"]
-            saturation_pct=values["Saturation"]
-            # Signal health is normalized against explicit SLO thresholds.
-            traffic_hist=st.session_state.get("prom_traffic_history",[])
-            traffic_hist.append(traffic_value)
-            traffic_hist=traffic_hist[-20:]
-            st.session_state["prom_traffic_history"]=traffic_hist
-            traffic_baseline=float(np.median(traffic_hist[:-1])) if len(traffic_hist)>1 else traffic_value
-            traffic_health=float(np.clip(1.0-abs(traffic_value-traffic_baseline)/max(4.0*traffic_baseline,0.01),0,1))
-            latency_health=float(np.clip(1.0-latency_ms/latency_limit,0,1))
-            error_health=float(np.clip(1.0-error_pct/error_limit,0,1))
-            saturation_health=float(np.clip(1.0-saturation_pct/saturation_limit,0,1))
-            health={"Traffic":traffic_health,"Latency":latency_health,"Errors":error_health,"Saturation":saturation_health}
-            sri=100.0*float(np.mean(list(health.values())))
-            strain=100.0-sri
-            now=time.time()
-            history=st.session_state.get("prom_sri_history",[])
-            history.append({"time":now,"sri":sri,"strain":strain,**values})
-            history=history[-120:]
-            st.session_state["prom_sri_history"]=history
-            c1,c2,c3,c4,c5=st.columns(5)
-            c1.metric("Live SRI",f"{sri:.1f}/100")
-            c2.metric("Strain",f"{strain:.1f}/100")
-            c3.metric("Traffic",f"{traffic_value:.2f} req/s")
-            c4.metric("p95 latency",f"{latency_ms:.0f} ms")
-            c5.metric("Errors / saturation",f"{error_pct:.2f}% / {saturation_pct:.1f}%")
-            st.progress(float(np.clip(sri/100,0,1)))
-            observed={"Traffic":traffic_value,"Latency":latency_ms,"Errors":error_pct,"Saturation":saturation_pct}
-            detail=pd.DataFrame([{"Signal":k,"Observed":observed[k],"Health":health[k]*100} for k in health])
-            st.plotly_chart(px.bar(detail,x="Signal",y="Health",range_y=[0,100],title="Four golden-signal health (0–100)"),use_container_width=True)
-            hist=pd.DataFrame(history)
-            hist["time"]=pd.to_datetime(hist["time"],unit="s")
-            st.line_chart(hist.set_index("time")[["sri","strain"]])
-            st.caption(f"Updated {pd.Timestamp.now(tz='UTC').strftime('%Y-%m-%d %H:%M:%S UTC')}. Poll interval 30s. Equal-weight SRI; traffic health measures deviation from rolling median, while other signals are scored against configured SLO limits.")
-            st.session_state["prom_sri_last_error"]=None
-        except Exception as exc:
-            st.error(f"Prometheus polling unavailable: {exc}")
-            st.caption("Check that the URL is reachable from Render, the /api/v1/query endpoint is enabled, authentication is valid, and each PromQL query returns a numeric series.")
-    prometheus_sri()
-
-
-st.divider()
-st.header("Prometheus · four golden signals")
-st.caption("Connect an instrumented ASAI service or telemetry gateway. This measures the monitored service, not YouTube's internal recommendation system. The Prometheus endpoint must be reachable from the Render service.")
-with st.expander("Prometheus connection and query configuration",expanded=True):
-    prom_url=st.text_input("Prometheus base URL",placeholder="https://prometheus.example.com",key="asai_prom_url")
-    prom_token=st.text_input("Bearer token (optional)",type="password",key="asai_prom_token",help="Used only for requests in this session; do not paste a long-lived admin credential.")
-    p1,p2=st.columns(2)
-    with p1:
-        q_traffic=st.text_input("Traffic PromQL",value='sum(rate(http_requests_total[5m]))',key="asai_q_traffic")
-        q_latency=st.text_input("Latency p95 PromQL (seconds)",value='histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))',key="asai_q_latency")
-    with p2:
-        q_errors=st.text_input("Error rate PromQL (0–1)",value='sum(rate(http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 1e-9)',key="asai_q_errors")
-        q_saturation=st.text_input("Saturation PromQL (0–1)",value='1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)',key="asai_q_saturation")
-    t1,t2,t3=st.columns(3)
-    latency_slo_ms=t1.number_input("Latency SLO (ms)",min_value=1.0,value=1000.0,step=100.0,key="asai_latency_slo")
-    error_slo_pct=t2.number_input("Error budget threshold (%)",min_value=0.01,value=1.0,step=0.1,key="asai_error_slo")
-    saturation_slo_pct=t3.number_input("Saturation threshold (%)",min_value=1.0,max_value=100.0,value=80.0,step=5.0,key="asai_sat_slo")
-    traffic_floor=t1.number_input("Minimum healthy traffic (requests/sec)",min_value=0.0,value=1.0,step=0.5,key="asai_traffic_floor")
-    connect=st.button("Connect and poll Prometheus",type="primary",key="asai_prom_connect")
-if connect:
-    st.session_state["asai_prom_enabled"]=True
-if st.session_state.get("asai_prom_enabled") and prom_url.strip():
-    import requests
-    @st.fragment(run_every="30s")
-    def prometheus_live_panel():
-        base_url=st.session_state.get("asai_prom_url","").strip().rstrip("/")
-        token=st.session_state.get("asai_prom_token","")
-        headers={"Authorization":f"Bearer {token}"} if token else {}
-        query_map={
-            "Traffic":st.session_state.get("asai_q_traffic",""),
-            "Latency":st.session_state.get("asai_q_latency",""),
-            "Errors":st.session_state.get("asai_q_errors",""),
-            "Saturation":st.session_state.get("asai_q_saturation","")
-        }
-        vals={}
-        failures=[]
-        for name,query in query_map.items():
-            try:
-                resp=requests.get(base_url+"/api/v1/query",params={"query":query},headers=headers,timeout=12)
-                resp.raise_for_status()
-                body=resp.json()
-                if body.get("status")!="success": raise ValueError(body.get("error","Prometheus query failed"))
-                result=body.get("data",{}).get("result",[])
-                if not result: raise ValueError("Query returned no series")
-                vals[name]=float(result[0]["value"][1])
-            except Exception as exc:
-                failures.append(f"{name}: {exc}")
-        st.subheader("Prometheus live readings")
-        if failures:
-            for item in failures: st.error(item)
-        if vals:
-            traffic_v=vals.get("Traffic")
-            latency_v=vals.get("Latency")
-            error_v=vals.get("Errors")
-            sat_v=vals.get("Saturation")
-            h={}
-            if traffic_v is not None:
-                floor=float(st.session_state.get("asai_traffic_floor",1.0))
-                h["Traffic"]=1.0 if floor<=0 else float(np.clip(traffic_v/floor,0,1))
-            if latency_v is not None:
-                h["Latency"]=float(np.clip(1.0-(latency_v*1000)/st.session_state.get("asai_latency_slo",1000.0),0,1))
-            if error_v is not None:
-                h["Errors"]=float(np.clip(1.0-(error_v*100)/st.session_state.get("asai_error_slo",1.0),0,1))
-            if sat_v is not None:
-                h["Saturation"]=float(np.clip(1.0-(sat_v*100)/st.session_state.get("asai_sat_slo",80.0),0,1))
-            cards=st.columns(4)
-            display=[
-                ("Traffic",traffic_v,"req/s" if traffic_v is not None else ""),
-                ("p95 latency",latency_v*1000 if latency_v is not None else None,"ms"),
-                ("Error rate",error_v*100 if error_v is not None else None,"%"),
-                ("Saturation",sat_v*100 if sat_v is not None else None,"%")
-            ]
-            for col,(name,value,unit) in zip(cards,display):
-                col.metric(name,"n/a" if value is None else f"{value:.2f} {unit}")
-            if len(h)==4:
-                sri=100.0*float(np.mean(list(h.values())))
-                strain=100.0-sri
-                st.metric("Prometheus four-signal SRI",f"{sri:.1f}/100",delta=f"strain {strain:.1f}/100")
-                st.progress(float(np.clip(sri/100,0,1)))
-                st.caption("Each signal is normalized against the configured SLO. Traffic health currently measures non-decreasing request rate versus the previous poll; use a traffic baseline appropriate to your service before operational use.")
-            else:
-                st.warning(f"Partial signal coverage: {len(h)}/4. A complete SRI is withheld until all four queries return valid values.")
-        st.caption("Polling interval: 30 seconds. Values are Prometheus instant-query results; source scrape interval and metric freshness determine actual recency.")
-    prometheus_live_panel()
-elif st.session_state.get("asai_prom_enabled"):
-    st.warning("Enter a Prometheus base URL to connect.")
-else:
-    st.info("Prometheus is not connected. Configure the endpoint and queries above, then select Connect and poll.")
-
 
 
 # ---------------------------------------------------------------------------
-# Fortified Structural Resilience Index (F-SRI)
-# Separate from Prometheus Service SRI and the traffic-only proxy.
+# YouTube Analytics-native Fortified Structural Resilience Index
+# No Prometheus, server telemetry, or service-level metrics are required.
 # ---------------------------------------------------------------------------
 st.divider()
-st.header("Fortified Structural Resilience Index (F-SRI)")
-st.caption("Channel-level resilience score. The composite is withheld until all five dimensions have valid evidence.")
-with st.expander("Model, weights and boundary rules", expanded=False):
+st.header("YouTube Analytics · Channel F-SRI")
+st.caption("Channel resilience is measured from YouTube Studio analytics exports and the channel's video catalogue. No Prometheus dependency, server telemetry, or YouTube recommendation-system internals are used.")
+
+with st.expander("Metric definition and boundaries",expanded=False):
     st.markdown("""
-    **Weighted geometric composite:** F-SRI = 100 × C_data × product(S_i ** w_i).
-    Weights: structure 0.25, dynamics 0.25, operations 0.20, adaptation 0.20, audience 0.10.
-    Each dimension is in [0,1]. Missing values are never replaced by zero. C_data=1 only when all five dimensions pass their evidence gates.
+    **Channel F-SRI** is a weighted geometric composite of five YouTube-native dimensions:
+    - Content portfolio diversity (25%)
+    - Distribution diversity (20%)
+    - Performance dynamics (25%)
+    - Historical shock recovery (20%)
+    - Audience sustainability (10%)
+
+    Each dimension is normalized to [0,1]. The overall score is withheld if a required dimension is unavailable. This is a channel-level resilience index, not an infrastructure reliability score.
     
-    Dynamic health: 1 for rho<=0.70; (1-rho)/0.30 for 0.70<rho<1; 0 for rho>=1.
-    Structure: 0.4 normalized seven-pillar entropy + 0.3 normalized HHI diversity + 0.3 top-three diversification.
-    Operations: four-signal health against declared SLOs. Adaptation: retained output, recovery and breadth under observed stress. Audience: subscriber conversion and returning-viewer share against declared targets.
+    Data sources: YouTube Studio Advanced Mode exports (video, daily, traffic source and audience reports). The dashboard does not assume access to private YouTube Analytics API credentials.
     """)
-st.subheader("1 · Evidence uploads")
-st.write("Upload complete, same-window datasets. The built-in six-video sample is not accepted as a full catalogue.")
-f_video = st.file_uploader("Complete video catalogue CSV", type="csv", key="fsri_video", help="Required: video_id, pillar, views. Include every public video in the measurement window.")
-full_catalogue = st.checkbox("I confirm this file contains the complete channel video catalogue for the selected window.", key="fsri_full_catalogue")
-f_states = st.file_uploader("Six-state daily time series CSV", type="csv", key="fsri_states", help="Required: R,T,C,D,A,B. All normalized to [0,1], time ordered.")
-f_ops = st.file_uploader("Four-golden-signals telemetry CSV", type="csv", key="fsri_ops", help="Required: traffic_rps, latency_ms, error_rate_pct, saturation_pct.")
-f_adapt = st.file_uploader("Observed disturbance/recovery CSV", type="csv", key="fsri_adapt", help="Required: retained_output_pct, recovery_days, breadth_retained_pct.")
-f_audience = st.file_uploader("Audience sustainability CSV", type="csv", key="fsri_audience", help="Required: subscribers_gained, views, returning_viewers, total_viewers.")
 
-st.subheader("2 · Declared targets")
-g1,g2,g3=st.columns(3)
-with g1:
-    fsri_latency_limit=st.number_input("p95 latency ceiling (ms)",min_value=1.0,value=1000.0,key="fsri_latency")
-    fsri_error_limit=st.number_input("Error ceiling (%)",min_value=0.01,value=1.0,key="fsri_error")
-with g2:
-    fsri_sat_limit=st.number_input("Saturation ceiling (%)",min_value=1.0,max_value=100.0,value=80.0,key="fsri_sat")
-    fsri_traffic_floor=st.number_input("Healthy traffic floor (req/s)",min_value=0.0,value=1.0,key="fsri_traffic")
-with g3:
-    fsri_recovery_target=st.number_input("Recovery target (days)",min_value=1.0,value=14.0,key="fsri_recovery")
-    fsri_sub_target=st.number_input("Subscriber target per 1,000 views",min_value=0.01,value=1.0,key="fsri_subtarget")
-    fsri_return_target=st.number_input("Returning-viewer target (%)",min_value=0.1,max_value=100.0,value=30.0,key="fsri_returntarget")
+st.subheader("1 · Upload YouTube Studio exports")
+st.write("Use the same reporting window for every export. Export from YouTube Studio → Analytics → Advanced Mode → Export current view.")
+u1,u2=st.columns(2)
+with u1:
+    yt_catalogue=st.file_uploader("Video-level export + pillar mapping",type="csv",key="yt_catalogue",
+        help="Required: video_id or title, views. Add a pillar column using the seven ASAI pillar names. Include every video in the window.")
+    yt_daily=st.file_uploader("Daily channel analytics export",type="csv",key="yt_daily",
+        help="Required: date and views. Recommended: watch_time_minutes, engaged_views, subscribers_gained, subscribers_lost, published_videos.")
+with u2:
+    yt_traffic=st.file_uploader("Traffic-source report",type="csv",key="yt_traffic",
+        help="Required: traffic_source and views. YouTube Studio may label this Traffic source.")
+    yt_audience=st.file_uploader("Audience report",type="csv",key="yt_audience",
+        help="Recommended: returning_viewers, new_viewers or unique_viewers, subscribers_gained, views. Supports audience sustainability.")
 
-def _fsri_num(frame, col):
-    return pd.to_numeric(frame[col], errors="coerce").replace([np.inf,-np.inf],np.nan)
-def _fsri_clip(x):
-    return float(np.clip(float(x),0.0,1.0))
+st.subheader("2 · Scoring targets")
+a1,a2,a3=st.columns(3)
+with a1:
+    target_subs_per_1k=st.number_input("Subscriber conversion target / 1,000 views",min_value=0.01,value=1.0,step=0.1,key="yt_target_subs")
+with a2:
+    target_returning=st.number_input("Returning-viewer target (%)",min_value=0.1,max_value=100.0,value=30.0,step=1.0,key="yt_target_return")
+with a3:
+    recovery_window=st.number_input("Recovery window target (days)",min_value=1,value=14,step=1,key="yt_recovery_window")
 
-fsri_scores={}
-fsri_reasons={}
-fsri_evidence={}
+def _norm_col(df, candidates):
+    lookup={str(c).strip().lower().replace(" ","_").replace("-","_"):c for c in df.columns}
+    for cand in candidates:
+        key=cand.lower().replace(" ","_").replace("-","_")
+        if key in lookup: return lookup[key]
+    return None
 
-# Structural diversity requires full-catalogue attestation and all seven pillar labels.
-if f_video is not None:
-    fv=pd.read_csv(f_video)
-    if {"video_id","pillar","views"}.issubset(fv.columns):
-        fv["views"]=_fsri_num(fv,"views")
-        valid=fv.dropna(subset=["views","pillar"])
-        valid=valid[valid.views>=0]
-        mapped=set(valid.pillar.astype(str))
-        if full_catalogue and len(valid)>0 and set(PILLARS).issubset(mapped) and len(valid)==len(fv):
-            pv=valid.groupby("pillar").views.sum().reindex(PILLARS,fill_value=0).astype(float)
-            denom=float(pv.sum())
-            if denom>0:
-                ps=pv/denom
-                pos=ps[ps>0]
-                hn=float(-(pos*np.log(pos)).sum()/np.log(7))
-                hhi=float((ps**2).sum())
-                hhi_div=float(np.clip((1-hhi)/(1-1/7),0,1))
-                c3=float(valid.nlargest(3,"views").views.sum()/denom)
-                top3_div=float(1-np.clip(c3,0,1))
-                fsri_scores["Structural diversity"]=0.4*_fsri_clip(hn)+0.3*hhi_div+0.3*top3_div
-                fsri_evidence["Structural diversity"]=f"Full catalogue: {len(valid)} videos; entropy {hn:.3f}; HHI {hhi:.3f}; top-three share {c3:.1%}."
-            else: fsri_reasons["Structural diversity"]="Catalogue has zero total views."
-        else: fsri_reasons["Structural diversity"]="Requires full-catalogue confirmation, all seven named pillars, complete rows and valid views."
-    else: fsri_reasons["Structural diversity"]="CSV schema missing video_id, pillar or views."
-else: fsri_reasons["Structural diversity"]="Upload the complete video catalogue."
+def _num_col(df,candidates):
+    col=_norm_col(df,candidates)
+    return pd.to_numeric(df[col],errors="coerce") if col else None
 
-# Dynamic stability: estimate six-state one-step linear map from normalized series.
-if f_states is not None:
-    stf=pd.read_csv(f_states)
-    state_cols=["R","T","C","D","A","B"]
-    if set(state_cols).issubset(stf.columns):
-        X=stf[state_cols].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan)
-        if X.notna().all().all() and len(X)>=31 and ((X>=0)&(X<=1)).all().all():
-            xa=X.to_numpy(float)
-            A=np.linalg.lstsq(np.column_stack([xa[:-1],np.ones(len(xa)-1)]),xa[1:],rcond=None)[0][:6,:].T
-            rho=float(np.max(np.abs(np.linalg.eigvals(A))))
-            if np.isfinite(rho):
+def _clip01(v):
+    return float(np.clip(float(v),0,1))
+
+fsri={}
+fsri_notes={}
+fsri_gaps={}
+
+# A. Content portfolio diversity: requires all seven pillars and complete video-level report.
+if yt_catalogue is not None:
+    vc=pd.read_csv(yt_catalogue)
+    pcol=_norm_col(vc,["pillar","content pillar"])
+    vcol=_norm_col(vc,["views","views (lifetime)"])
+    idcol=_norm_col(vc,["video_id","video id","content","video title","title"])
+    if pcol and vcol and idcol:
+        vc["_views"]=pd.to_numeric(vc[vcol],errors="coerce")
+        valid=vc.dropna(subset=["_views",pcol,idcol])
+        valid=valid[valid._views>=0]
+        if len(valid)==len(vc) and set(PILLARS).issubset(set(valid[pcol].astype(str))) and valid._views.sum()>0:
+            shares=valid.groupby(pcol)._views.sum().reindex(PILLARS,fill_value=0)
+            p=shares/shares.sum()
+            pos=p[p>0]
+            entropy=float(-(pos*np.log(pos)).sum()/np.log(7))
+            hhi=float((p**2).sum())
+            hhi_div=_clip01((1-hhi)/(1-1/7))
+            top3=float(valid.nlargest(3,"_views")._views.sum()/valid._views.sum())
+            fsri["Content portfolio diversity"]=0.5*entropy+0.25*hhi_div+0.25*(1-top3)
+            fsri_notes["Content portfolio diversity"]=f"{len(valid)} videos; seven pillars; normalized entropy {entropy:.3f}; HHI {hhi:.3f}; top-three share {top3:.1%}."
+        else: fsri_gaps["Content portfolio diversity"]="Need complete non-negative video rows, all seven ASAI pillar labels and non-zero views."
+    else: fsri_gaps["Content portfolio diversity"]="Video export needs video_id/title, views and a manually mapped pillar column."
+else: fsri_gaps["Content portfolio diversity"]="Upload the complete video-level report with pillar mapping."
+
+# B. Distribution diversity: measured from YouTube's own traffic-source report.
+if yt_traffic is not None:
+    tr=pd.read_csv(yt_traffic)
+    scol=_norm_col(tr,["traffic_source","traffic source","source"])
+    tvcol=_norm_col(tr,["views"])
+    if scol and tvcol:
+        tr["_views"]=pd.to_numeric(tr[tvcol],errors="coerce")
+        tr=tr.dropna(subset=["_views",scol])
+        tr=tr[tr._views>=0]
+        sums=tr.groupby(scol)._views.sum()
+        if len(sums)>1 and sums.sum()>0:
+            p=sums/sums.sum()
+            ent=float(-(p[p>0]*np.log(p[p>0])).sum()/np.log(len(p)))
+            hhi=float((p**2).sum())
+            hhi_norm=_clip01((1-hhi)/(1-1/len(p))) if len(p)>1 else 0
+            largest=float(p.max())
+            fsri["Distribution diversity"]=0.6*ent+0.4*hhi_norm
+            fsri_notes["Distribution diversity"]=f"{len(sums)} traffic-source categories; normalized entropy {ent:.3f}; largest source {largest:.1%}."
+        else: fsri_gaps["Distribution diversity"]="Traffic-source report needs at least two non-zero categories."
+    else: fsri_gaps["Distribution diversity"]="Traffic report needs traffic_source and views columns."
+else: fsri_gaps["Distribution diversity"]="Upload the YouTube traffic-source report."
+
+# C. Performance dynamics: multivariate one-step fit from daily views/watch time/engagement/subscribers.
+if yt_daily is not None:
+    dy=pd.read_csv(yt_daily)
+    dcol=_norm_col(dy,["date","day"])
+    dvcol=_norm_col(dy,["views"])
+    if dcol and dvcol:
+        dy["_date"]=pd.to_datetime(dy[dcol],errors="coerce")
+        dy["_views"]=pd.to_numeric(dy[dvcol],errors="coerce")
+        metric_cols=[("_views","views")]
+        for key,cands in [
+            ("watch_time","watch_time_minutes","estimated_minutes_watched","watch_time_hours"),
+            ("engaged","engaged_views","engagedviews"),
+            ("subs_gained","subscribers_gained","subscribers"),
+            ("subs_lost","subscribers_lost")
+        ]:
+            c=_norm_col(dy,list(cands))
+            if c:
+                vals=pd.to_numeric(dy[c],errors="coerce")
+                if key=="watch_time" and "hours" in c.lower(): vals=vals*60
+                dy["_"+key]=vals
+                metric_cols.append(("_"+key,key))
+        clean=dy.dropna(subset=["_date","_views"]).sort_values("_date")
+        if len(clean)>=31 and clean["_date"].nunique()==len(clean):
+            cols=[c for c,k in metric_cols if c in clean and clean[c].notna().sum()>=31]
+            X=clean[cols].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan).interpolate(limit_direction="both").fillna(0).to_numpy(float)
+            # Log1p + standardization avoids raw views dominating the other metrics.
+            X=np.log1p(np.maximum(X,0))
+            sd=X.std(axis=0)
+            Z=(X-X.mean(axis=0))/np.where(sd>1e-9,sd,1.0)
+            if Z.shape[1]>=2:
+                A=np.linalg.lstsq(np.column_stack([Z[:-1],np.ones(len(Z)-1)]),Z[1:],rcond=None)[0][:-1,:].T
+                rho=float(np.max(np.abs(np.linalg.eigvals(A))))
+                # Map rho to a conservative stability margin; this is a fitted persistence proxy.
                 dyn=1.0 if rho<=0.70 else (1.0-rho)/0.30 if rho<1.0 else 0.0
-                fsri_scores["Dynamic stability"]=_fsri_clip(dyn)
-                fsri_evidence["Dynamic stability"]=f"{len(X)} rows; estimated rho(J)={rho:.4f}; exploratory transition fit."
-            else: fsri_reasons["Dynamic stability"]="Eigenvalue calculation was non-finite."
-        else: fsri_reasons["Dynamic stability"]="Requires at least 31 complete rows, all six states finite and within [0,1]."
-    else: fsri_reasons["Dynamic stability"]="CSV must contain R,T,C,D,A,B."
-else: fsri_reasons["Dynamic stability"]="Upload a normalized six-state time series."
+                fsri["Performance dynamics"]=_clip01(dyn)
+                fsri_notes["Performance dynamics"]=f"{len(clean)} daily rows; {Z.shape[1]} analytics series; exploratory fitted rho={rho:.3f}. Not a causal model."
+            else: fsri_gaps["Performance dynamics"]="Need at least two usable daily metrics."
+        else: fsri_gaps["Performance dynamics"]="Need at least 31 unique daily observations with valid dates and views."
+    else: fsri_gaps["Performance dynamics"]="Daily export needs date and views."
+else: fsri_gaps["Performance dynamics"]="Upload daily channel analytics."
 
-# Operational reliability: mean four-signal health over valid telemetry rows.
-if f_ops is not None:
-    fo=pd.read_csv(f_ops)
-    req=["traffic_rps","latency_ms","error_rate_pct","saturation_pct"]
-    if set(req).issubset(fo.columns):
-        z=fo[req].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan).dropna()
-        if len(z)>0 and (z>=0).all().all() and (z.error_rate_pct<=100).all() and (z.saturation_pct<=100).all():
-            ht=np.clip(z.traffic_rps/fsri_traffic_floor,0,1) if fsri_traffic_floor>0 else np.ones(len(z))
-            hl=np.clip(1-z.latency_ms/fsri_latency_limit,0,1)
-            he=np.clip(1-z.error_rate_pct/fsri_error_limit,0,1)
-            hs=np.clip(1-z.saturation_pct/fsri_sat_limit,0,1)
-            fsri_scores["Operational reliability"]=float(np.mean((ht+hl+he+hs)/4))
-            fsri_evidence["Operational reliability"]=f"{len(z)} valid rows; configured four-signal thresholds applied."
-        else: fsri_reasons["Operational reliability"]="No valid rows or invalid values; percentages must be 0–100 and signals non-negative."
-    else: fsri_reasons["Operational reliability"]="CSV must contain traffic_rps, latency_ms, error_rate_pct, saturation_pct."
-else: fsri_reasons["Operational reliability"]="Upload four-golden-signals telemetry."
+# D. Historical shock recovery: infer observable declines and recovery in daily views.
+if yt_daily is not None and "_date" in locals() and "_views" in locals():
+    # Recreate safely from the uploaded daily file in this scope.
+    dy2=pd.read_csv(yt_daily)
+    dcol2=_norm_col(dy2,["date","day"]); dvcol2=_norm_col(dy2,["views"])
+    if dcol2 and dvcol2:
+        dy2["_date"]=pd.to_datetime(dy2[dcol2],errors="coerce")
+        dy2["_views"]=pd.to_numeric(dy2[dvcol2],errors="coerce")
+        dy2=dy2.dropna(subset=["_date","_views"]).sort_values("_date")
+        if len(dy2)>=30:
+            # Seven-day rolling mean; a shock is a 30%+ drop from the preceding 14-day peak.
+            dy2["_roll"]=dy2["_views"].rolling(7,min_periods=3).mean()
+            roll=dy2["_roll"].to_numpy(float)
+            events=[]
+            i=14
+            while i<len(roll)-1:
+                baseline=float(np.nanmax(roll[max(0,i-14):i]))
+                if baseline>0 and roll[i]<=0.70*baseline:
+                    target=0.90*baseline
+                    recovered=None
+                    for j in range(i+1,min(len(roll),i+int(recovery_window)+1)):
+                        if np.isfinite(roll[j]) and roll[j]>=target:
+                            recovered=j-i; break
+                    events.append((baseline,float(roll[i]),recovered))
+                    i+=max(1,int(recovery_window))
+                else: i+=1
+            if events:
+                recovery_scores=[_clip01(1-(e[2] if e[2] is not None else recovery_window*2)/float(recovery_window)) for e in events]
+                retained_scores=[_clip01(e[1]/e[0]) for e in events]
+                fsri["Historical shock recovery"]=float(np.mean(0.6*np.array(recovery_scores)+0.4*np.array(retained_scores)))
+                recovered_count=sum(e[2] is not None for e in events)
+                fsri_notes["Historical shock recovery"]=f"{len(events)} historical ≥30% drawdown events; {recovered_count} recovered to 90% of prior baseline within observed window. Rule-based proxy, not causal attribution."
+            else:
+                fsri["Historical shock recovery"]=None
+                fsri_gaps["Historical shock recovery"]="No qualifying historical 30% drawdown event detected; score withheld rather than treating no shock as perfect recovery."
+        else: fsri_gaps["Historical shock recovery"]="Need at least 30 daily observations."
+    else: fsri_gaps["Historical shock recovery"]="Daily export needs date and views."
+else: fsri_gaps["Historical shock recovery"]="Upload daily analytics to estimate historical drawdown and recovery."
 
-# Adaptation: measured stress-test outcomes.
-if f_adapt is not None:
-    fa=pd.read_csv(f_adapt)
-    req=["retained_output_pct","recovery_days","breadth_retained_pct"]
-    if set(req).issubset(fa.columns):
-        z=fa[req].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan).dropna()
-        if len(z)>0 and (z[["retained_output_pct","breadth_retained_pct"]]>=0).all().all() and (z[["retained_output_pct","breadth_retained_pct"]]<=100).all().all() and (z.recovery_days>=0).all():
-            rr=np.clip(z.retained_output_pct/100,0,1)
-            rec=np.clip(1-z.recovery_days/fsri_recovery_target,0,1)
-            br=np.clip(z.breadth_retained_pct/100,0,1)
-            fsri_scores["Adaptive resilience"]=float(np.mean(0.4*rr+0.3*rec+0.3*br))
-            fsri_evidence["Adaptive resilience"]=f"{len(z)} observed stress tests; recovery target {fsri_recovery_target:g} days."
-        else: fsri_reasons["Adaptive resilience"]="Invalid stress values; retained output/breadth 0–100%, recovery days non-negative."
-    else: fsri_reasons["Adaptive resilience"]="CSV must contain retained_output_pct, recovery_days, breadth_retained_pct."
-else: fsri_reasons["Adaptive resilience"]="Upload observed stress-test outcomes."
+# E. Audience sustainability: subscribers per 1k views + returning-viewer share.
+if yt_audience is not None:
+    au=pd.read_csv(yt_audience)
+    acols={}
+    for k,cands in {
+        "subs":["subscribers_gained","subscribers"],
+        "views":["views"],
+        "returning":["returning_viewers","returning viewers"],
+        "total":["total_viewers","unique_viewers","unique viewers"]
+    }.items():
+        c=_norm_col(au,cands)
+        if c: acols[k]=pd.to_numeric(au[c],errors="coerce")
+    if {"subs","views","returning","total"}.issubset(acols):
+        z=pd.DataFrame(acols).replace([np.inf,-np.inf],np.nan).dropna()
+        z=z[(z.views>0)&(z.total>0)&(z.returning>=0)&(z.returning<=z.total)&(z.subs>=0)]
+        if len(z)>0:
+            conv=float(z.subs.sum()/z.views.sum()*1000)
+            returning=float(z.returning.sum()/z.total.sum()*100)
+            fsri["Audience sustainability"]=0.5*_clip01(conv/target_subs_per_1k)+0.5*_clip01(returning/target_returning)
+            fsri_notes["Audience sustainability"]=f"{len(z)} audience rows; subscriber conversion {conv:.3f}/1k views; returning viewers {returning:.1f}%."
+        else: fsri_gaps["Audience sustainability"]="Audience rows contain invalid or incomplete values."
+    else: fsri_gaps["Audience sustainability"]="Audience report needs subscribers_gained, views, returning_viewers and total_viewers/unique_viewers."
+else: fsri_gaps["Audience sustainability"]="Upload an audience report including returning and total/unique viewers."
 
-# Audience sustainability: target-normalized subscriber conversion and returning audience.
-if f_audience is not None:
-    fan=pd.read_csv(f_audience)
-    req=["subscribers_gained","views","returning_viewers","total_viewers"]
-    if set(req).issubset(fan.columns):
-        z=fan[req].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan).dropna()
-        if len(z)>0 and (z>=0).all().all() and (z.views>0).all() and (z.total_viewers>0).all() and (z.returning_viewers<=z.total_viewers).all():
-            conv=(z.subscribers_gained/z.views)*1000
-            returning=z.returning_viewers/z.total_viewers*100
-            cscore=np.clip(conv/fsri_sub_target,0,1)
-            bscore=np.clip(returning/fsri_return_target,0,1)
-            fsri_scores["Audience sustainability"]=float(np.mean((cscore+bscore)/2))
-            fsri_evidence["Audience sustainability"]=f"{len(z)} periods; declared conversion and returning-viewer targets applied."
-        else: fsri_reasons["Audience sustainability"]="Invalid values; views/total_viewers positive and returning_viewers <= total_viewers required."
-    else: fsri_reasons["Audience sustainability"]="CSV must contain subscribers_gained, views, returning_viewers, total_viewers."
-else: fsri_reasons["Audience sustainability"]="Upload subscriber and returning-viewer data."
-
-st.subheader("3 · Five-dimension scorecard")
-dimensions=[("Structural diversity",0.25),("Dynamic stability",0.25),("Operational reliability",0.20),("Adaptive resilience",0.20),("Audience sustainability",0.10)]
+st.subheader("3 · Channel resilience scorecard")
+dims=[
+    ("Content portfolio diversity",0.25),
+    ("Distribution diversity",0.20),
+    ("Performance dynamics",0.25),
+    ("Historical shock recovery",0.20),
+    ("Audience sustainability",0.10)
+]
 rows=[]
-for name,weight in dimensions:
-    val=fsri_scores.get(name)
-    rows.append({"Dimension":name,"Weight":f"{weight:.0%}","Score":f"{100*val:.1f}/100" if val is not None else "Not scoreable","Evidence / gate":fsri_evidence.get(name,fsri_reasons.get(name,""))})
+for name,weight in dims:
+    val=fsri.get(name)
+    rows.append({"Dimension":name,"Weight":f"{weight:.0%}","Score":("Not scoreable" if val is None else f"{100*val:.1f}/100"),"Evidence":fsri_notes.get(name,fsri_gaps.get(name,""))})
 st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
-coverage=len(fsri_scores)/5
-st.metric("Evidence coverage",f"{coverage:.0%}",help="Share of dimensions that passed their evidence and validity gates.")
-if len(fsri_scores)==5:
-    log_score=sum(w*np.log(max(fsri_scores[name],1e-12)) for name,w in dimensions)
-    fscore=float(100*np.exp(log_score))
-    st.success("All five dimensions passed the evidence gate. Composite F-SRI is available.")
-    a,b=st.columns(2)
-    a.metric("Fortified Channel F-SRI",f"{fscore:.1f}/100")
-    b.metric("Data confidence gate","100%")
-    st.progress(float(np.clip(fscore/100,0,1)))
-    band="Highly resilient" if fscore>=90 else "Resilient" if fscore>=75 else "Moderately resilient" if fscore>=60 else "Structurally vulnerable" if fscore>=40 else "Critical resilience weakness"
-    st.info(f"Proposed management band: **{band}**. Bands are provisional.")
+coverage=sum(1 for name,w in dims if fsri.get(name) is not None)/len(dims)
+st.metric("Evidence coverage",f"{coverage:.0%}")
+if all(fsri.get(name) is not None for name,w in dims):
+    score=100*np.exp(sum(w*np.log(max(float(fsri[name]),1e-12)) for name,w in dims))
+    st.success("All five channel dimensions are measurable from the uploaded YouTube Analytics exports.")
+    c1,c2=st.columns(2)
+    c1.metric("YouTube Channel F-SRI",f"{score:.1f}/100")
+    c2.metric("Data completeness","5 of 5 dimensions")
+    st.progress(float(np.clip(score/100,0,1)))
+    band="Highly resilient" if score>=90 else "Resilient" if score>=75 else "Moderately resilient" if score>=60 else "Structurally vulnerable" if score>=40 else "Critical resilience weakness"
+    st.info(f"Provisional management band: **{band}**. Validate bands against future channel outcomes.")
 else:
-    st.warning(f"Composite F-SRI withheld: {5-len(fsri_scores)} of 5 dimensions are not yet scoreable.")
-    for name,weight in dimensions:
-        if name not in fsri_scores: st.write(f"**{name}:** {fsri_reasons.get(name,'Evidence unavailable')}")
-st.caption("F-SRI is channel-level. Prometheus Service SRI is separate. The fitted six-state spectral estimate is exploratory until residual, stationarity and out-of-sample validation are completed.")
+    st.warning(f"Overall F-SRI withheld: {5-int(coverage*5)} dimension(s) are not scoreable. Missing analytics are not treated as zero.")
+    for name,w in dims:
+        if fsri.get(name) is None: st.write(f"**{name}:** {fsri_gaps.get(name,'Evidence unavailable')}")
+
+st.subheader("4 · What YouTube analytics can and cannot tell us")
+st.markdown("""
+**Directly measurable:** views, engaged views, watch time, average view duration, subscribers gained/lost, impressions, CTR, traffic-source mix, video-level performance, returning/new/unique viewers, geography and device splits where Studio provides them.
+
+**Derived channel indicators:** pillar concentration (after video-to-pillar mapping), source entropy, subscriber conversion, daily volatility, drawdown/recovery, publishing cadence and audience-return proxies.
+
+**Not exposed as native channel analytics:** server latency, HTTP error rate, infrastructure saturation, YouTube recommendation-system internals, causal audience journeys between pillars, or true multivariate system stability without a validated time-series model. These are excluded rather than fabricated.
+""")
+st.caption("Channel F-SRI replaces the Prometheus-dependent service score in this dashboard. Live public video counters, if enabled elsewhere in the app, remain optional and are not required for the channel F-SRI.")
