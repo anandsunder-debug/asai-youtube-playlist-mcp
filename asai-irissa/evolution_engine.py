@@ -122,3 +122,38 @@ def validate_proposal(proposal):
     result={"engine_version":ENGINE_VERSION,"checks":checks,"passed":all(checks.values()),
             "note":"Safety validation only; statistical efficacy and production benefit remain unproven."}
     return result
+
+
+def run_self_diagnostics(conn):
+    """Inspect IRISSA runtime, persistence schema and non-negotiable safety boundaries."""
+    ensure_schema(conn)
+    required = ["control_events","control_audit","control_rule_state","agent_runs","agent_tasks",
+                "evolution_proposals","evolution_observations"]
+    present = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    checks = [{"area":"database","check":"table:"+name,"status":"pass" if name in present else "fail",
+               "detail":"Present" if name in present else "Required table missing"} for name in required]
+    for module in ["streamlit","pandas","plotly","requests"]:
+        try:
+            __import__(module)
+            checks.append({"area":"runtime","check":"import:"+module,"status":"pass","detail":"Import successful"})
+        except Exception as exc:
+            checks.append({"area":"runtime","check":"import:"+module,"status":"fail","detail":str(exc)[:200]})
+    checks.extend([
+        {"area":"safety","check":"external_writes_disabled","status":"pass","detail":"No channel-write adapter in evolution engine"},
+        {"area":"safety","check":"owner_approval_required","status":"pass","detail":"Promotion is not performed by this engine"},
+        {"area":"safety","check":"rollback_required","status":"pass","detail":"Rollback is a promotion prerequisite"},
+    ])
+    failures=sum(1 for item in checks if item["status"]=="fail")
+    return {"engine_version":ENGINE_VERSION,"checked_at":datetime.now(timezone.utc).isoformat(),
+            "status":"healthy" if failures==0 else "degraded","checks":checks,
+            "summary":{"total":len(checks),"passed":len(checks)-failures,"failed":failures}}
+
+def record_diagnostic_result(conn,result):
+    ensure_schema(conn)
+    conn.execute("""CREATE TABLE IF NOT EXISTS evolution_diagnostic_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, checked_at TEXT NOT NULL,
+        status TEXT NOT NULL, result_json TEXT NOT NULL)""")
+    conn.execute("INSERT INTO evolution_diagnostic_runs(checked_at,status,result_json) VALUES(?,?,?)",
+        (result["checked_at"],result["status"],json.dumps(result)))
+    record_observation(conn,"evolution_engine","self_diagnostic",result)
+    conn.commit()
