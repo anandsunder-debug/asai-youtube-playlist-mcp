@@ -8,11 +8,28 @@ import requests
 from datetime import datetime, timezone
 from pathlib import Path
 
-st.set_page_config(page_title="ASAI | Network Resilience Observatory", page_icon="🕸️", layout="wide")
+st.set_page_config(page_title="ASAI | IRISSA Control Room", page_icon="🛰️", layout="wide")
 PILLARS = ["Mallanna & Friends","Hyderabad Diaries","Stories of Bharat","Anbin Kanakku Puththagam","Music & Poetry","Science Lab","Goodwill Economics"]
 BASE = Path(__file__).parent
-st.title("ASAI Network Resilience Observatory")
-st.caption("ASAI content universe • graph topology • audience distribution • structural stress testing")
+st.title("ASAI · IRISSA Control Room")
+st.caption("Channel operations • audience pulse • structural resilience • content-network observability")
+st.markdown("""
+<style>
+[data-testid="stMetric"] {background:#101b2b;border:1px solid #263a52;padding:12px 14px;border-radius:12px}
+[data-testid="stMetricLabel"] {color:#a9bdd3}
+[data-testid="stMetricValue"] {color:#f4f7fb}
+div[data-testid="stTabs"] button {font-weight:650}
+.control-banner {background:linear-gradient(110deg,#101b2b,#1b3150);border:1px solid #38516f;border-radius:14px;padding:18px 20px;margin:8px 0 18px}
+.control-kicker {color:#8eb8e8;font-size:12px;letter-spacing:1.5px;font-weight:700}
+.control-head {color:#f4f7fb;font-size:25px;font-weight:750;margin:4px 0}
+.control-sub {color:#c1cfde;font-size:14px}
+</style>
+<div class="control-banner">
+<div class="control-kicker">ASAI NETWORK OPERATIONS</div>
+<div class="control-head">Channel Control Room</div>
+<div class="control-sub">A single operating view of channel reach, distribution concentration, content structure and evidence gaps.</div>
+</div>
+""", unsafe_allow_html=True)
 st.info("Analytics baseline: 21 Sep–19 Dec 2026. Graph edges between videos and pillars are editorial mappings; traffic-source totals are channel-level observations, not inferred video-to-source links.")
 
 @st.cache_data
@@ -106,7 +123,34 @@ k3.metric("Net subscribers", "+154",help="90-day baseline report: +179 gained, 2
 k4.metric("Shorts-feed share",f"{shorts_share:.1%}")
 k5.metric("Top-3 video share", "50.6%",help="Measured in the 90-day top-video report; sample concentration indicator")
 
-tab1,tab2,tab3,tab4=st.tabs(["Network topology","Resilience analytics","Stress laboratory","Data & methodology"])
+tab0,tab1,tab2,tab3,tab4=st.tabs(["Control room","Network topology","Resilience analytics","Stress laboratory","Data & methodology"])
+
+with tab0:
+    st.subheader("Operational overview")
+    status_a,status_b,status_c=st.columns(3)
+    status_a.metric("Channel data", "Studio baseline loaded")
+    status_b.metric("F-SRI maturity", "Partial", help="Full five-dimension score is withheld until all required evidence is available.")
+    status_c.metric("Live public pulse", "API session", help="Public video counters are polled in the Live YouTube pulse section below when an API key is supplied.")
+    st.markdown("#### Current operating signals")
+    sig1,sig2,sig3,sig4=st.columns(4)
+    sig1.metric("90-day views",f"{total:,.0f}")
+    sig2.metric("Shorts-feed share",f"{shorts_share:.1%}")
+    sig3.metric("Top-3 video share","50.6%")
+    sig4.metric("Mapped video sample",f"{len(videos)}")
+    left,right=st.columns([1.15,1])
+    with left:
+        st.markdown("#### Distribution mix")
+        st.plotly_chart(px.bar(traffic.sort_values("views",ascending=True),x="views",y="source",orientation="h",title="Observed channel traffic sources"),use_container_width=True,config={"responsive":True})
+    with right:
+        st.markdown("#### Content leaders")
+        leaders=videos.sort_values("views",ascending=False).head(6)
+        st.dataframe(leaders[["title","pillar","views"]],use_container_width=True,hide_index=True)
+    st.markdown("#### Control-room alerts and evidence gaps")
+    st.warning("F-SRI is partial: the complete video-to-pillar catalogue and returning-viewer evidence are not yet loaded.")
+    st.info("The six-video sample is not a complete channel census. Traffic-source totals are channel-level observations and are not attributed to individual pillars.")
+    st.caption("For live public-counter polling, use the Live YouTube pulse panel below. It is a separate proxy and does not replace the YouTube Studio F-SRI.")
+    st.markdown("#### Navigation")
+    st.write("Use Network topology for graph structure, Resilience analytics for time-series indicators, Stress laboratory for scenario tests, and Data & methodology for provenance and limitations.")
 
 with tab1:
     st.subheader("Interactive content-universe graph")
