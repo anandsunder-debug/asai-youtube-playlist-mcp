@@ -141,8 +141,36 @@ with tab1:
         marker=dict(size=[24 if G.nodes[n]["kind"]=="hub" else 16 if G.nodes[n]["kind"]=="pillar" else 10 if G.nodes[n]["kind"]=="video" else 12 for n in nodes],
                     color=[palette.get(G.nodes[n]["kind"],"#888") for n in nodes],line=dict(width=1,color="#202938")))
     fig=go.Figure([edge_trace,node_trace])
-    fig.update_layout(height=720,showlegend=False,margin=dict(l=5,r=5,t=20,b=5),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="rgba(0,0,0,0)",xaxis=dict(visible=False),yaxis=dict(visible=False))
-    st.plotly_chart(fig,use_container_width=True)
+    fig.update_layout(height=650,showlegend=False,margin=dict(l=10,r=10,t=25,b=10),
+        paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(visible=False),yaxis=dict(visible=False),autosize=True)
+    # Plotly graph is the primary visual. The native Graphviz view and edge table
+    # provide a mobile-friendly fallback if the browser fails to render Plotly.
+    try:
+        st.plotly_chart(fig,use_container_width=True,config={"responsive":True,"displayModeBar":False})
+    except Exception as graph_error:
+        st.warning(f"Interactive graph renderer unavailable: {graph_error}")
+    try:
+        dot_lines=["graph ASAI {" ,"rankdir=LR;","overlap=false;","splines=true;","node [shape=box, style=rounded];",
+                   '"ASAI CONTENT UNIVERSE" [shape=oval, style=filled, fillcolor=lightgoldenrod1];']
+        for p in PILLARS:
+            dot_lines.append(f'"ASAI CONTENT UNIVERSE" -- "{p}";')
+        for _, row in videos.iterrows():
+            pid=str(row.video_id).replace('"',"")
+            pname=str(row.pillar).replace('"',"")
+            title=str(row.title).replace('"',"'")
+            dot_lines.append(f'"{pname}" -- "{pid}\\n{title}";')
+        for _, row in traffic.iterrows():
+            source=("SOURCE: "+str(row.source)).replace('"',"'")
+            dot_lines.append(f'"ASAI CONTENT UNIVERSE" -- "{source}";')
+        dot_lines.append("}")
+        st.graphviz_chart("\\n".join(dot_lines),use_container_width=True)
+    except Exception as graphviz_error:
+        st.warning(f"Fallback topology renderer unavailable: {graphviz_error}")
+    # Always expose the actual adjacency data, even if a visual renderer is blank.
+    edge_rows=[{"From":u,"To":v,"Relationship":G.edges[u,v].get("relation","connected")} for u,v in G.edges]
+    with st.expander("View topology connections (accessible fallback)",expanded=True):
+        st.dataframe(pd.DataFrame(edge_rows),use_container_width=True,hide_index=True)
     c1,c2,c3=st.columns(3)
     c1.metric("Graph nodes",G.number_of_nodes())
     c2.metric("Graph edges",G.number_of_edges())
@@ -584,7 +612,8 @@ def _live_pulse_panel():
         enriched["pillar"] = enriched["pillar"].fillna("Needs review") if "pillar" in enriched else "Unmapped"
         enriched["title"] = enriched["title"].fillna(enriched["video_id"]) if "title" in enriched else enriched["video_id"]
         now = datetime.now(timezone.utc).isoformat()
-        snapshot = enriched.groupby("pillar")["views_live"].sum() if "views_live" in enriched else enriched.groupby("pillar")["views"].sum()
+        live_views_col = "views_live" if "views_live" in enriched.columns else "views"
+        snapshot = enriched.groupby("pillar")[live_views_col].sum()
         snapshot = snapshot.reindex(sorted(set(PILLARS).union(snapshot.index)), fill_value=0)
         state_key = "asai_live_snapshots"
         if state_key not in st.session_state:
@@ -608,9 +637,17 @@ def _live_pulse_panel():
         else:
             st.progress(float(np.clip(score/100, 0, 1)))
             st.dataframe(pd.DataFrame([{"Component":k,"Score":f"{v*100:.1f}/100"} for k,v in parts.items()]), use_container_width=True, hide_index=True)
-        view_chart = enriched.sort_values("views", ascending=False).head(20)
-        st.plotly_chart(px.bar(view_chart, x="title", y="views", color="pillar", title="Current public views by monitored video"), use_container_width=True)
-        st.dataframe(enriched[["video_id","title","pillar","views","likes","comments"]].sort_values("views",ascending=False), use_container_width=True, hide_index=True)
+        # The merge creates views_catalogue and views_live when the catalogue
+        # already contains a views column. Normalize explicitly for chart/table use.
+        live_views_col = "views_live" if "views_live" in enriched.columns else "views"
+        enriched["current_public_views"] = pd.to_numeric(enriched[live_views_col], errors="coerce").fillna(0)
+        for metric in ["likes","comments"]:
+            if metric not in enriched.columns:
+                enriched[metric] = 0
+        view_chart = enriched.sort_values("current_public_views", ascending=False).head(20)
+        st.plotly_chart(px.bar(view_chart, x="title", y="current_public_views", color="pillar", title="Current public views by monitored video"), use_container_width=True, config={"responsive":True})
+        display_cols=["video_id","title","pillar","current_public_views","likes","comments"]
+        st.dataframe(enriched[display_cols].sort_values("current_public_views",ascending=False), use_container_width=True, hide_index=True)
         hist_rows=[]
         for item in st.session_state[state_key]:
             for pillar, value in item["counts"].items():
