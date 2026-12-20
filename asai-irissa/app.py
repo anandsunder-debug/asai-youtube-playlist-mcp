@@ -115,6 +115,14 @@ traffic_share=traffic.views/total if total else traffic.views*0
 largest_traffic=float(traffic_share.max()) if len(traffic_share) else 0
 shorts_share=float(traffic.loc[traffic.source.str.contains("shorts",case=False),"views"].sum()/total) if total else 0
 
+# Control-room operating summary
+st.subheader("Operations at a glance")
+o1,o2,o3,o4=st.columns(4)
+o1.metric("90-day observed views", f"{total:,.0f}")
+o2.metric("Top-3 video concentration", f"{top3:.1%}")
+o3.metric("Largest traffic-source share", f"{largest_traffic:.1%}")
+o4.metric("Evidence coverage", "Partial", help="Video-to-pillar census and returning-viewer history are not yet available.")
+
 # KPI cards
 k1,k2,k3,k4,k5=st.columns(5)
 k1.metric("90-day channel views",f"{total:,.0f}")
@@ -186,12 +194,12 @@ with tab1:
                     color=[palette.get(G.nodes[n]["kind"],"#888") for n in nodes],line=dict(width=1,color="#202938")))
     fig=go.Figure([edge_trace,node_trace])
     fig.update_layout(height=650,showlegend=False,margin=dict(l=10,r=10,t=25,b=10),
-        paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="#ffffff",plot_bgcolor="#ffffff",font=dict(color="#202938"),
         xaxis=dict(visible=False),yaxis=dict(visible=False),autosize=True)
     # Plotly graph is the primary visual. The native Graphviz view and edge table
     # provide a mobile-friendly fallback if the browser fails to render Plotly.
     try:
-        st.plotly_chart(fig,use_container_width=True,config={"responsive":True,"displayModeBar":False})
+        st.plotly_chart(fig,use_container_width=True,config={"responsive":True,"displayModeBar":True},key="asai_control_room_topology")
     except Exception as graph_error:
         st.warning(f"Interactive graph renderer unavailable: {graph_error}")
     try:
