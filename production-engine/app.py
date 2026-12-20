@@ -1,0 +1,114 @@
+import os, json, sqlite3, uuid, subprocess, shutil
+from pathlib import Path
+from datetime import datetime, timezone
+from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
+from fastapi.responses import HTMLResponse, FileResponse
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+
+ROOT=Path(os.getenv("DATA_DIR","./data")).resolve(); ROOT.mkdir(parents=True,exist_ok=True)
+DB=ROOT/"engine.sqlite3"; MEDIA=ROOT/"media"; MEDIA.mkdir(exist_ok=True)
+app=FastAPI(title="ASAI–IRISSA Production Engine",version="0.1.0")
+def db():
+ c=sqlite3.connect(DB); c.row_factory=sqlite3.Row
+ c.execute("""CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, title TEXT, description TEXT, status TEXT, created_at TEXT, approved_at TEXT, youtube_id TEXT)""")
+ c.execute("""CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, scene INTEGER, filename TEXT, path TEXT, UNIQUE(job_id,scene))""")
+ c.commit(); return c
+def auth(value):
+ token=os.getenv("ENGINE_ADMIN_TOKEN","")
+ if not token or not value or not value.startswith("Bearer ") or value[7:]!=token: raise HTTPException(401,"Unauthorized")
+def job_or_404(c,jid):
+ r=c.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
+ if not r: raise HTTPException(404,"Job not found")
+ return r
+@app.get("/health")
+def health(): return {"status":"ok","engine":"ASAI-IRISSA Production Engine","version":"0.1.0"}
+@app.get("/",response_class=HTMLResponse)
+def home():
+ return """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>ASAI IRISSA Engine</title>
+<style>body{font:16px system-ui;max-width:780px;margin:25px auto;padding:0 14px}input,textarea,button{font:inherit;padding:10px;margin:5px 0;width:100%;box-sizing:border-box}button{background:#171717;color:white;border:0;border-radius:8px}.card{border:1px solid #ddd;padding:14px;border-radius:12px;margin:12px 0}small{color:#555}</style>
+<h1>ASAI–IRISSA Production Engine</h1><p>Gemini clips → scene validation → assembly → review → per-video approval → YouTube upload.</p>
+<div class=card><label>Admin token</label><input id=t type=password placeholder='ENGINE_ADMIN_TOKEN'></div>
+<div class=card><h3>Create production job</h3><input id=title placeholder='Video title'><textarea id=desc placeholder='Description and hashtags'></textarea><button onclick=createJob()>Create job</button></div>
+<div class=card><h3>Upload scene clips</h3><input id=jid placeholder='Job ID'><input id=scene type=number min=1 max=12 value=1><input id=file type=file accept=video/mp4,video/quicktime><button onclick=upload()>Upload clip</button><button onclick=assemble()>Assemble scenes in order</button></div>
+<div class=card><h3>Review and approval</h3><button onclick=inspect()>Refresh job status</button><pre id=out></pre><button onclick=approve()>Approve this video for upload</button><button onclick=publish()>Upload approved video to YouTube</button></div>
+<script>
+const headers=()=>({'Authorization':'Bearer '+document.querySelector('#t').value});
+async function req(path,opts={}){let r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}});let j=await r.json();if(!r.ok)throw Error(j.detail||'Request failed');return j}
+async function createJob(){try{let j=await req('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:title.value,description:desc.value})});jid.value=j.id;out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
+async function upload(){try{let f=file.files[0],d=new FormData();d.append('scene',scene.value);d.append('file',f);let j=await req('/api/jobs/'+jid.value+'/clips',{method:'POST',body:d});out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
+async function assemble(){try{let j=await req('/api/jobs/'+jid.value+'/assemble',{method:'POST'});out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
+async function inspect(){try{let j=await req('/api/jobs/'+jid.value);out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
+async function approve(){try{let j=await req('/api/jobs/'+jid.value+'/approve',{method:'POST'});out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
+async function publish(){if(!confirm('Upload this individually approved video to the configured YouTube channel?'))return;try{let j=await req('/api/jobs/'+jid.value+'/publish',{method:'POST'});out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
+</script>"""
+@app.post("/api/jobs")
+def create_job(payload:dict,authorization:str|None=Header(default=None)):
+ auth(authorization)
+ title=(payload.get("title") or "").strip()
+ if not title: raise HTTPException(400,"Title is required")
+ jid=str(uuid.uuid4()); c=db()
+ c.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?)",(jid,title,payload.get("description",""),"collecting",datetime.now(timezone.utc).isoformat(),None,None)); c.commit(); c.close()
+ return {"id":jid,"status":"collecting","approval_required":True}
+@app.post("/api/jobs/{jid}/clips")
+async def upload_clip(jid:str,scene:int=Form(...),file:UploadFile=File(...),authorization:str|None=Header(default=None)):
+ auth(authorization)
+ if scene<1 or scene>12: raise HTTPException(400,"Scene must be 1–12")
+ if file.content_type not in ("video/mp4","video/quicktime","application/octet-stream"): raise HTTPException(400,"Upload MP4 or MOV")
+ c=db(); job_or_404(c,jid); folder=MEDIA/jid; folder.mkdir(exist_ok=True)
+ suffix=".mov" if file.filename.lower().endswith(".mov") else ".mp4"; path=folder/f"scene_{scene:02d}{suffix}"
+ data=await file.read()
+ if len(data)>300*1024*1024: raise HTTPException(413,"Clip exceeds 300 MB")
+ path.write_bytes(data)
+ c.execute("INSERT INTO clips(job_id,scene,filename,path) VALUES(?,?,?,?) ON CONFLICT(job_id,scene) DO UPDATE SET filename=excluded.filename,path=excluded.path",(jid,scene,file.filename,str(path)))
+ c.execute("UPDATE jobs SET status='collecting',approved_at=NULL,youtube_id=NULL WHERE id=?",(jid,)); c.commit(); c.close()
+ return {"scene":scene,"filename":file.filename,"bytes":len(data),"status":"stored"}
+@app.post("/api/jobs/{jid}/assemble")
+def assemble(jid:str,authorization:str|None=Header(default=None)):
+ auth(authorization)
+ if not shutil.which("ffmpeg"): raise HTTPException(503,"FFmpeg is not installed on this host")
+ c=db(); job=job_or_404(c,jid); clips=c.execute("SELECT * FROM clips WHERE job_id=? ORDER BY scene",(jid,)).fetchall()
+ if not clips: raise HTTPException(400,"Upload scene clips first")
+ scenes=[r["scene"] for r in clips]
+ if scenes!=list(range(1,max(scenes)+1)): raise HTTPException(400,"Scene sequence must start at 1 and contain no gaps")
+ folder=MEDIA/jid; listing=folder/"concat.txt"
+ listing.write_text("\n".join("file '"+Path(r["path"]).name+"'" for r in clips),encoding="utf-8")
+ output=folder/"final.mp4"
+ p=subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(listing),"-c","copy","-movflags","+faststart",str(output)],capture_output=True,text=True)
+ if p.returncode: raise HTTPException(400,"Assembly failed; clips may have incompatible codecs. "+p.stderr[-900:])
+ c.execute("UPDATE jobs SET status='assembled',approved_at=NULL,youtube_id=NULL WHERE id=?",(jid,)); c.commit(); c.close()
+ return {"status":"assembled","scene_count":len(clips),"preview_url":f"/api/jobs/{jid}/preview","approval_required":True}
+@app.get("/api/jobs/{jid}/preview")
+def preview(jid:str,authorization:str|None=Header(default=None)):
+ auth(authorization); path=MEDIA/jid/"final.mp4"
+ if not path.exists(): raise HTTPException(404,"Assembled video not found")
+ return FileResponse(path,media_type="video/mp4",filename="ASAI-preview.mp4")
+@app.get("/api/jobs/{jid}")
+def get_job(jid:str,authorization:str|None=Header(default=None)):
+ auth(authorization); c=db(); j=job_or_404(c,jid); clips=c.execute("SELECT scene,filename FROM clips WHERE job_id=? ORDER BY scene",(jid,)).fetchall(); c.close()
+ return {**dict(j),"clips":[dict(x) for x in clips],"assembled":(MEDIA/jid/"final.mp4").exists(),"approval_required":True}
+@app.post("/api/jobs/{jid}/approve")
+def approve(jid:str,authorization:str|None=Header(default=None)):
+ auth(authorization); c=db(); j=job_or_404(c,jid)
+ if j["status"]!="assembled" or not (MEDIA/jid/"final.mp4").exists(): raise HTTPException(409,"Assemble and review the final video before approval")
+ now=datetime.now(timezone.utc).isoformat()
+ c.execute("UPDATE jobs SET status='approved',approved_at=? WHERE id=?",(now,jid)); c.commit(); c.close()
+ return {"status":"approved","approved_at":now,"note":"Approval applies only to this exact assembled file. Any new clip or reassembly revokes approval."}
+@app.post("/api/jobs/{jid}/publish")
+def publish(jid:str,authorization:str|None=Header(default=None)):
+ auth(authorization); c=db(); j=job_or_404(c,jid)
+ if j["status"]!="approved" or not j["approved_at"]: raise HTTPException(403,"Per-video approval is required")
+ required=["GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN"]
+ if any(not os.getenv(k) for k in required): raise HTTPException(503,"YouTube OAuth is not configured")
+ scopes=["https://www.googleapis.com/auth/youtube.upload"]
+ creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=scopes)
+ api=build("youtube","v3",credentials=creds,cache_discovery=False)
+ channels=api.channels().list(part="id",mine=True).execute().get("items",[])
+ expected=os.getenv("EXPECTED_CHANNEL_ID","UCcVTqiJwpRyEkHDGUTv0hhg")
+ if not channels or channels[0]["id"]!=expected: raise HTTPException(403,"Authenticated channel does not match ASAI channel")
+ media=MediaFileUpload(str(MEDIA/jid/"final.mp4"),mimetype="video/mp4",resumable=True)
+ body={"snippet":{"title":j["title"][:100],"description":j["description"][:5000],"categoryId":"23"},"status":{"privacyStatus":"private"}}
+ result=api.videos().insert(part="snippet,status",body=body,media_body=media).execute()
+ c.execute("UPDATE jobs SET status='uploaded_private',youtube_id=? WHERE id=?",(result["id"],jid)); c.commit(); c.close()
+ return {"status":"uploaded_private","video_id":result["id"],"url":"https://youtube.com/watch?v="+result["id"],"note":"Private upload only; public release/scheduling is a separate approval step."}
