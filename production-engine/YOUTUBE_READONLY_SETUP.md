@@ -13,13 +13,13 @@ This adapter does not request upload, edit or channel-management scopes. The exi
 
 ## Render environment variables
 Set these in the existing production-engine service only after reviewing the PR:
-- `GOOGLE_CLIENT_ID`: OAuth client ID from the existing Google Cloud Desktop OAuth client.
-- `GOOGLE_CLIENT_SECRET`: OAuth client secret.
-- `YOUTUBE_OAUTH_REDIRECT_URI`: exact callback URL, e.g. `https://YOUR-RENDER-HOST/api/irissa/youtube/oauth/callback`.
+- `YOUTUBE_READONLY_CLIENT_ID`: OAuth client ID from a new Google Cloud **Web application** OAuth client. The existing Desktop client is not suitable for this hosted callback.
+- `YOUTUBE_READONLY_CLIENT_SECRET`: OAuth client secret for that Web application client.
+- `YOUTUBE_OAUTH_REDIRECT_URI`: exact callback URL, `https://asai-irissa-production-engine.onrender.com/api/irissa/youtube/oauth/callback`.
 - `YOUTUBE_READONLY_REFRESH_TOKEN`: created by the owner authorization flow.
 - Existing `ENGINE_ADMIN_TOKEN` and `EXPECTED_CHANNEL_ID` remain unchanged.
 
-Add the exact callback URI to the OAuth client's authorized redirect URIs in Google Cloud Console. Configure the OAuth consent screen for the two read-only scopes. Do not paste credentials into chat or commit them to GitHub.
+Create a Web application OAuth client in Google Cloud Console and add the exact callback URI to its authorized redirect URIs. Do not change or replace any existing publishing OAuth variables; the read-only integration uses separate variable names. Configure the OAuth consent screen for the two read-only scopes. Do not paste credentials into chat or commit them to GitHub.
 
 ## Owner authorization
 1. Deploy the reviewed PR after the environment variables (except refresh token) and redirect URI are configured.
