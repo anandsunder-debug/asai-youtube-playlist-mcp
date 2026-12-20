@@ -4,6 +4,8 @@ import numpy as np
 import networkx as nx
 import plotly.graph_objects as go
 import plotly.express as px
+import requests
+from datetime import datetime, timezone
 from pathlib import Path
 
 st.set_page_config(page_title="ASAI | Network Resilience Observatory", page_icon="🕸️", layout="wide")
@@ -481,3 +483,143 @@ st.markdown("""
 **Not exposed as native channel analytics:** server latency, HTTP error rate, infrastructure saturation, YouTube recommendation-system internals, causal audience journeys between pillars, or true multivariate system stability without a validated time-series model. These are excluded rather than fabricated.
 """)
 st.caption("Channel F-SRI replaces the Prometheus-dependent service score in this dashboard. Live public video counters, if enabled elsewhere in the app, remain optional and are not required for the channel F-SRI.")
+
+
+# ---------------------------------------------------------------------------
+# Dual-speed YouTube resilience monitor: public live pulse + verified analytics
+# ---------------------------------------------------------------------------
+st.divider()
+st.header("Live YouTube pulse · F-SRI nowcast")
+st.caption("Public video counters are polled independently from private Studio analytics. The live score is a structural proxy, not the validated five-dimension Channel F-SRI.")
+
+with st.expander("Connect public YouTube video statistics", expanded=True):
+    st.write("Paste a YouTube Data API key. It is used only for public video statistics in this session and is not stored in the repository.")
+    live_key = st.text_input("YouTube Data API key", type="password", key="asai_live_youtube_key")
+    live_interval = st.selectbox("Polling interval", [30, 60], index=1, key="asai_live_interval")
+    st.caption("The new videos:batchGetStats endpoint supports up to 50 public video IDs per request. This dashboard batches the IDs and polls only while this page is active.")
+    
+live_source = videos.copy()
+if "video_id" in live_source.columns:
+    live_source["video_id"] = live_source["video_id"].astype(str).str.strip()
+    live_source = live_source[live_source["video_id"].str.fullmatch(r"[A-Za-z0-9_-]{11}", na=False)]
+    live_source = live_source.drop_duplicates("video_id").head(200)
+else:
+    live_source = top_videos.copy()
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _fetch_public_video_stats(api_key, video_ids):
+    url = "https://youtube.googleapis.com/youtube/v3/videos:batchGetStats"
+    rows = []
+    for start in range(0, len(video_ids), 50):
+        ids = video_ids[start:start+50]
+        response = requests.get(
+            url,
+            params={"part": "id,snippet,statistics", "id": ",".join(ids), "key": api_key},
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        for item in payload.get("items", []):
+            stats = item.get("statistics", {})
+            rows.append({
+                "video_id": item.get("id"),
+                "views": int(stats.get("viewCount", 0)),
+                "likes": int(stats.get("likeCount", 0)),
+                "comments": int(stats.get("commentCount", 0)),
+                "published_at": item.get("snippet", {}).get("publishTime"),
+            })
+    return rows
+
+def _live_fscore(history):
+    if len(history) < 3:
+        return None, {}
+    frame = pd.DataFrame(history)
+    latest = frame.iloc[-1]
+    active = latest[latest > 0]
+    if len(active) == 0 or latest.sum() <= 0:
+        return None, {}
+    shares = active / active.sum()
+    entropy = float(-(shares * np.log(shares)).sum() / np.log(max(2, len(latest))))
+    breadth = float((latest > 0).sum() / max(1, len(latest)))
+    rates = frame.diff().iloc[1:].clip(lower=0)
+    total_rates = rates.sum(axis=1)
+    mean_rate = float(total_rates.mean())
+    cv = float(total_rates.std(ddof=0) / mean_rate) if mean_rate > 0 else 1.0
+    stability = float(1 / (1 + cv))
+    concentration = float(1 - shares.max())
+    components = {
+        "Live distribution entropy": float(np.clip(entropy, 0, 1)),
+        "Active video breadth": float(np.clip(breadth, 0, 1)),
+        "Velocity stability": float(np.clip(stability, 0, 1)),
+        "Anti-concentration": float(np.clip(concentration, 0, 1)),
+    }
+    score = 100 * (0.35*components["Live distribution entropy"] +
+                   0.25*components["Active video breadth"] +
+                   0.25*components["Velocity stability"] +
+                   0.15*components["Anti-concentration"])
+    return float(score), components
+
+@st.fragment(run_every=live_interval)
+def _live_pulse_panel():
+    if not live_key:
+        st.info("Add an API key above to activate public-counter polling. No live values are fabricated.")
+        return
+    ids = live_source["video_id"].tolist()
+    if not ids:
+        st.warning("No valid 11-character video IDs are available. Upload a video catalogue with video_id and pillar columns.")
+        return
+    try:
+        rows = _fetch_public_video_stats(live_key, tuple(ids))
+        if not rows:
+            st.warning("The API returned no accessible public video statistics for these IDs.")
+            return
+        stats = pd.DataFrame(rows)
+        enriched = live_source.merge(stats, on="video_id", how="inner", suffixes=("_catalogue", "_live"))
+        enriched["pillar"] = enriched["pillar"].fillna("Needs review") if "pillar" in enriched else "Unmapped"
+        enriched["title"] = enriched["title"].fillna(enriched["video_id"]) if "title" in enriched else enriched["video_id"]
+        now = datetime.now(timezone.utc).isoformat()
+        snapshot = enriched.groupby("pillar")["views_live"].sum() if "views_live" in enriched else enriched.groupby("pillar")["views"].sum()
+        snapshot = snapshot.reindex(sorted(set(PILLARS).union(snapshot.index)), fill_value=0)
+        state_key = "asai_live_snapshots"
+        if state_key not in st.session_state:
+            st.session_state[state_key] = []
+        previous = st.session_state[state_key][-1]["counts"] if st.session_state[state_key] else {}
+        counts = {str(k): int(v) for k, v in snapshot.items()}
+        deltas = {k: max(0, counts.get(k, 0)-int(previous.get(k, counts.get(k, 0)))) for k in counts}
+        st.session_state[state_key].append({"timestamp": now, "counts": counts, "deltas": deltas})
+        st.session_state[state_key] = st.session_state[state_key][-20:]
+        history = [x["counts"] for x in st.session_state[state_key]]
+        score, parts = _live_fscore(history)
+        total_views = int(stats["views"].sum())
+        m1,m2,m3,m4 = st.columns(4)
+        m1.metric("Monitored videos", f"{len(stats):,}")
+        m2.metric("Current public views", f"{total_views:,}")
+        m3.metric("Latest observed view delta", f"+{sum(deltas.values()):,}")
+        m4.metric("F-SRI live proxy", "Warming up" if score is None else f"{score:.1f}/100")
+        st.caption(f"Last successful poll: {now} · {len(st.session_state[state_key])}/20 snapshots · refresh target {live_interval}s")
+        if score is None:
+            st.info("Collect at least three successful polls before displaying a live proxy.")
+        else:
+            st.progress(float(np.clip(score/100, 0, 1)))
+            st.dataframe(pd.DataFrame([{"Component":k,"Score":f"{v*100:.1f}/100"} for k,v in parts.items()]), use_container_width=True, hide_index=True)
+        view_chart = enriched.sort_values("views", ascending=False).head(20)
+        st.plotly_chart(px.bar(view_chart, x="title", y="views", color="pillar", title="Current public views by monitored video"), use_container_width=True)
+        st.dataframe(enriched[["video_id","title","pillar","views","likes","comments"]].sort_values("views",ascending=False), use_container_width=True, hide_index=True)
+        hist_rows=[]
+        for item in st.session_state[state_key]:
+            for pillar, value in item["counts"].items():
+                hist_rows.append({"timestamp":item["timestamp"],"pillar":pillar,"public_views":value})
+        if hist_rows:
+            hist_df=pd.DataFrame(hist_rows)
+            st.plotly_chart(px.line(hist_df, x="timestamp", y="public_views", color="pillar", title="Monitored public-view counter history"), use_container_width=True)
+            st.download_button("Download live poll history CSV", pd.DataFrame([{"timestamp":x["timestamp"],"pillar":p,"public_views":v,"view_delta":x["deltas"].get(p,0)} for x in st.session_state[state_key] for p,v in x["counts"].items()]).to_csv(index=False), "asai_live_poll_history.csv", "text/csv")
+        st.warning("Public view counts include co-views and are not engaged views. This panel cannot see Shorts-feed attribution, unique/returning viewers, watch time or private Studio metrics. Session history resets when the session/server restarts; export it to retain a copy.")
+    except requests.HTTPError as exc:
+        detail = exc.response.text[:500] if exc.response is not None else str(exc)
+        st.error(f"YouTube API request failed: {detail}")
+    except Exception as exc:
+        st.error(f"Live polling unavailable: {exc}")
+
+_live_pulse_panel()
+
+st.caption("Verified Channel F-SRI remains in the YouTube Analytics section above and requires processed private Analytics data. The live proxy is intentionally separate.")
