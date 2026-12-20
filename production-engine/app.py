@@ -103,10 +103,10 @@ def approve(jid:str,authorization:str|None=Header(default=None)):
 def publish(jid:str,authorization:str|None=Header(default=None)):
  auth(authorization); c=db(); j=job_or_404(c,jid)
  if j["status"]!="approved" or not j["approved_at"]: raise HTTPException(403,"Per-video approval is required")
- required=["GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN"]
+ required=["YOUTUBE_READONLY_CLIENT_ID","YOUTUBE_READONLY_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN"]
  if any(not os.getenv(k) for k in required): raise HTTPException(503,"YouTube OAuth is not configured")
  scopes=["https://www.googleapis.com/auth/youtube.upload"]
- creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=scopes)
+ creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["YOUTUBE_READONLY_CLIENT_ID"],client_secret=os.environ["YOUTUBE_READONLY_CLIENT_SECRET"],scopes=scopes)
  api=build("youtube","v3",credentials=creds,cache_discovery=False)
  channels=api.channels().list(part="id",mine=True).execute().get("items",[])
  expected=os.getenv("EXPECTED_CHANNEL_ID","UCcVTqiJwpRyEkHDGUTv0hhg")
@@ -179,13 +179,13 @@ def _valid_oauth_state(state):
 @app.get("/api/irissa/youtube/oauth/start")
 def youtube_oauth_start(authorization:str|None=Header(default=None)):
     auth(authorization)
-    required = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "YOUTUBE_OAUTH_REDIRECT_URI", "ENGINE_ADMIN_TOKEN"]
+    required = ["YOUTUBE_READONLY_CLIENT_ID", "YOUTUBE_READONLY_CLIENT_SECRET", "YOUTUBE_OAUTH_REDIRECT_URI", "ENGINE_ADMIN_TOKEN"]
     missing = [key for key in required if not os.getenv(key)]
     if missing:
         raise HTTPException(503, "Configure these Render environment variables first: " + ", ".join(missing))
     from google_auth_oauthlib.flow import Flow
     flow = Flow.from_client_config(
-        {"web":{"client_id":os.environ["GOOGLE_CLIENT_ID"],"client_secret":os.environ["GOOGLE_CLIENT_SECRET"],
+        {"web":{"client_id":os.environ["YOUTUBE_READONLY_CLIENT_ID"],"client_secret":os.environ["YOUTUBE_READONLY_CLIENT_SECRET"],
                 "auth_uri":"https://accounts.google.com/o/oauth2/auth",
                 "token_uri":"https://oauth2.googleapis.com/token"}},
         scopes=youtube_readonly.SCOPES, redirect_uri=os.environ["YOUTUBE_OAUTH_REDIRECT_URI"])
@@ -203,7 +203,7 @@ def youtube_oauth_callback(code:str|None=None,state:str|None=None,error:str|None
         raise HTTPException(400, "Invalid or expired OAuth state. Start the connection again from the authenticated control room.")
     from google_auth_oauthlib.flow import Flow
     flow = Flow.from_client_config(
-        {"web":{"client_id":os.environ["GOOGLE_CLIENT_ID"],"client_secret":os.environ["GOOGLE_CLIENT_SECRET"],
+        {"web":{"client_id":os.environ["YOUTUBE_READONLY_CLIENT_ID"],"client_secret":os.environ["YOUTUBE_READONLY_CLIENT_SECRET"],
                 "auth_uri":"https://accounts.google.com/o/oauth2/auth",
                 "token_uri":"https://oauth2.googleapis.com/token"}},
         scopes=youtube_readonly.SCOPES, state=state, redirect_uri=os.environ["YOUTUBE_OAUTH_REDIRECT_URI"])
@@ -224,7 +224,7 @@ def youtube_oauth_callback(code:str|None=None,state:str|None=None,error:str|None
 @app.get("/api/irissa/youtube/status")
 def youtube_status(authorization:str|None=Header(default=None)):
     auth(authorization)
-    keys = ["GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","YOUTUBE_READONLY_REFRESH_TOKEN","EXPECTED_CHANNEL_ID"]
+    keys = ["YOUTUBE_READONLY_CLIENT_ID","YOUTUBE_READONLY_CLIENT_SECRET","YOUTUBE_READONLY_REFRESH_TOKEN","EXPECTED_CHANNEL_ID"]
     configured = [key for key in keys if bool(os.getenv(key))]
     missing = [key for key in keys if not os.getenv(key)]
     return {"connected":not missing,"configured":configured,"missing":missing,
