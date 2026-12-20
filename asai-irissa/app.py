@@ -5,6 +5,7 @@ import networkx as nx
 import plotly.graph_objects as go
 import plotly.express as px
 import requests
+from youtube_analytics_agent import fetch_channel_reports
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -134,6 +135,63 @@ k5.metric("Top-3 video share", "50.6%",help="Measured in the 90-day top-video re
 tab0,tab1,tab2,tab3,tab4=st.tabs(["Control room","Network topology","Resilience analytics","Stress laboratory","Data & methodology"])
 
 with tab0:
+    st.subheader("Agentic analytics · authenticated YouTube Studio")
+    st.caption("Read-only Analytics API agent. It retrieves channel-owner daily performance and traffic-source reports; it cannot publish, edit playlists or change channel settings.")
+    if st.button("Run Analytics Agent · retrieve last 90 days",type="primary",key="run_analytics_agent"):
+        with st.spinner("Retrieving authorized YouTube Analytics reports…"):
+            st.session_state["irissa_analytics_report"] = fetch_channel_reports(90)
+            report = st.session_state["irissa_analytics_report"]
+            conn = _control_db()
+            _audit(conn,0,"AnalyticsAgent","report_retrieval",
+                json.dumps({"connected":report.get("connected",False),"period":report.get("period"),"source":report.get("source"),"error":report.get("error")}))
+            conn.commit()
+            conn.close()
+    report = st.session_state.get("irissa_analytics_report")
+    if report:
+        if not report.get("connected"):
+            st.warning("Analytics agent is not connected: " + str(report.get("error","Unknown connection error")))
+            st.caption("Configure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REFRESH_TOKEN as private environment variables on the IRISSA Render service. The refresh token must include yt-analytics.readonly authorization.")
+        else:
+            daily = pd.DataFrame(report.get("daily_rows",[]),columns=report.get("daily_headers",[]))
+            traffic = pd.DataFrame(report.get("traffic_rows",[]),columns=report.get("traffic_headers",[]))
+            for col in ["views","estimatedMinutesWatched","subscribersGained","subscribersLost","averageViewDuration"]:
+                if col in daily:
+                    daily[col]=pd.to_numeric(daily[col],errors="coerce")
+            if "views" in traffic:
+                traffic["views"]=pd.to_numeric(traffic["views"],errors="coerce")
+            views_total=float(daily["views"].sum()) if "views" in daily else 0
+            watch_hours=float(daily["estimatedMinutesWatched"].sum()/60) if "estimatedMinutesWatched" in daily else 0
+            net_subs=float(daily["subscribersGained"].sum()-daily["subscribersLost"].sum()) if {"subscribersGained","subscribersLost"}.issubset(daily.columns) else None
+            p1,p2,p3,p4=st.columns(4)
+            p1.metric("Studio views · 90d",f"{views_total:,.0f}")
+            p2.metric("Watch hours · 90d",f"{watch_hours:,.1f}")
+            p3.metric("Net subscribers · 90d","Unavailable" if net_subs is None else f"{net_subs:+,.0f}")
+            p4.metric("Daily observations",f"{len(daily):,}")
+            st.caption("Source: " + report.get("source","YouTube Analytics API") + " · " + report["period"]["start"] + " to " + report["period"]["end"])
+            findings=[]
+            if len(daily)>=14 and "views" in daily:
+                recent=float(daily.tail(7)["views"].sum())
+                prior=float(daily.iloc[-14:-7]["views"].sum())
+                if prior>0:
+                    change=(recent-prior)/prior
+                    findings.append({"Agent":"Diagnostician","Finding":f"Last 7 days vs preceding 7 days: {change:+.1%} views.","Confidence":"Observed comparison"})
+            if len(traffic)>1 and "views" in traffic and traffic["views"].sum()>0:
+                shares=traffic["views"]/traffic["views"].sum()
+                hhi=float((shares**2).sum())
+                findings.append({"Agent":"Distribution analyst","Finding":f"Traffic-source HHI {hhi:.3f}; largest source {shares.max():.1%}.","Confidence":"Observed source report"})
+            if net_subs is not None and views_total>0:
+                findings.append({"Agent":"Audience analyst","Finding":f"Net subscriber conversion {net_subs/views_total*1000:.2f} per 1,000 views.","Confidence":"Observed Studio totals"})
+            if findings:
+                st.markdown("**Agent findings**")
+                st.dataframe(pd.DataFrame(findings),use_container_width=True,hide_index=True)
+            if not daily.empty:
+                st.plotly_chart(px.line(daily,x="day",y="views",title="YouTube Studio daily views · 90 days"),use_container_width=True)
+            if not traffic.empty:
+                st.plotly_chart(px.bar(traffic.sort_values("views",ascending=False),x="trafficSourceType",y="views",title="Observed traffic-source distribution"),use_container_width=True)
+            with st.expander("Raw authorized Analytics reports"):
+                st.dataframe(daily,use_container_width=True,hide_index=True)
+                st.dataframe(traffic,use_container_width=True,hide_index=True)
+    st.divider()
     st.subheader("Operational overview")
     status_a,status_b,status_c=st.columns(3)
     status_a.metric("Channel data", "Studio baseline loaded")
