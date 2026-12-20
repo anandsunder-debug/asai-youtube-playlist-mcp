@@ -17,7 +17,7 @@ h1{font-size:clamp(25px,5vw,42px);margin:4px 0}p{color:var(--muted);line-height:
 <section class="grid">
 <div class="metric"><b id="count">—</b><span>Content nodes</span></div><div class="metric"><b id="themes">—</b><span>Theme clusters</span></div><div class="metric"><b id="edges">—</b><span>Theme connections</span></div><div class="metric"><b id="ideas">—</b><span>Emergent hypotheses</span></div>
 </section>
-<section class="panel"><div class="toolbar"><label for="dataset">Load authorized content observations (JSON)</label><input id="dataset" type="file" accept=".json,application/json"><button id="analyze">Analyze universe</button></div><p class="muted">Expected JSON: an array of records with content_id, title, tags, language, format, views, engaged_views, avg_viewed_pct and subscribers. Data is processed by the authenticated engine; no sample channel data is fabricated.</p><div id="status" class="muted">Waiting for an authorized dataset.</div></section>
+<section class="panel"><div class="toolbar"><label for="token">Engine admin token</label><input id="token" type="password" placeholder="ENGINE_ADMIN_TOKEN"><label for="dataset">Load authorized content observations (JSON)</label><input id="dataset" type="file" accept=".json,application/json"><button id="analyze">Analyze universe</button></div><p class="muted">Expected JSON: an array of records with content_id, title, tags, language, format, views, engaged_views, avg_viewed_pct and subscribers. Data is processed by the authenticated engine; no sample channel data is fabricated.</p><div id="status" class="muted">Waiting for an authorized dataset.</div></section>
 <section class="panel"><div class="eyebrow">STRUCTURAL MAP</div><svg id="map" viewBox="0 0 1000 520" role="img" aria-label="Content and theme relationship graph"><g id="links"></g><g id="nodes"></g></svg><div class="empty" id="empty"><strong>The universe is waiting to be observed.</strong>Connect verified channel observations to reveal ASAI's real content clusters.</div></section>
 <section class="panel"><div class="eyebrow">EMERGENCE RADAR</div><h2>What could ASAI become next?</h2><div id="opportunities" class="muted">No hypotheses until real observations are analyzed.</div></section>
 <section class="panel"><div class="eyebrow">SELECTED NODE</div><div id="details" class="muted">Select a node on the map to inspect its evidence.</div></section>
@@ -47,7 +47,7 @@ function render(result){
 $("analyze").addEventListener("click",async()=>{
  const f=$("dataset").files[0];if(!f){$("status").textContent="Choose a JSON dataset first.";return;}
  try{const data=JSON.parse(await f.text());if(!Array.isArray(data))throw Error("JSON root must be an array of content records.");
- $("status").textContent="Analyzing locally…";const response=await fetch("/api/irissa/evolution/evaluate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({records:data})});
+ $("status").textContent="Analyzing locally…";const response=await fetch("/api/irissa/evolution/evaluate",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},body:JSON.stringify({records:data})});
  const result=await response.json();if(!response.ok)throw Error(result.detail||"Analysis failed");render(result);
  }catch(e){$("status").textContent="Could not analyze dataset: "+e.message;}
 });
