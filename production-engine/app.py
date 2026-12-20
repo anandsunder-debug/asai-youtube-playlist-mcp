@@ -6,6 +6,7 @@ from fastapi.responses import HTMLResponse, FileResponse
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+import control_loop as irissa
 
 ROOT=Path(os.getenv("DATA_DIR","./data")).resolve(); ROOT.mkdir(parents=True,exist_ok=True)
 DB=ROOT/"engine.sqlite3"; MEDIA=ROOT/"media"; MEDIA.mkdir(exist_ok=True)
@@ -28,7 +29,7 @@ def health(): return {"status":"ok","engine":"ASAI-IRISSA Production Engine","ve
 def home():
  return """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>ASAI IRISSA Engine</title>
 <style>body{font:16px system-ui;max-width:780px;margin:25px auto;padding:0 14px}input,textarea,button{font:inherit;padding:10px;margin:5px 0;width:100%;box-sizing:border-box}button{background:#171717;color:white;border:0;border-radius:8px}.card{border:1px solid #ddd;padding:14px;border-radius:12px;margin:12px 0}small{color:#555}</style>
-<h1>ASAI–IRISSA Production Engine</h1><p>Gemini clips → scene validation → assembly → review → per-video approval → YouTube upload.</p>
+<h1>ASAI–IRISSA Control Room</h1><p>One concept decision. Automated execution. One final release decision.</p><div class=card><h3>IRISSA signals</h3><button onclick=loadEvents()>Refresh signals</button><pre id=events>Load signal history</pre></div><div class=card><h3>Authorized telemetry</h3><small>Trusted adapter only; missing metrics are never invented.</small><pre>POST /api/irissa/telemetry</pre></div>
 <div class=card><label>Admin token</label><input id=t type=password placeholder='ENGINE_ADMIN_TOKEN'></div>
 <div class=card><h3>Create production job</h3><input id=title placeholder='Video title'><textarea id=desc placeholder='Description and hashtags'></textarea><button onclick=createJob()>Create job</button></div>
 <div class=card><h3>Upload scene clips</h3><input id=jid placeholder='Job ID'><input id=scene type=number min=1 max=12 value=1><input id=file type=file accept=video/mp4,video/quicktime><button onclick=upload()>Upload clip</button><button onclick=assemble()>Assemble scenes in order</button></div>
@@ -36,6 +37,7 @@ def home():
 <script>
 const headers=()=>({'Authorization':'Bearer '+document.querySelector('#t').value});
 async function req(path,opts={}){let r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}});let j=await r.json();if(!r.ok)throw Error(j.detail||'Request failed');return j}
+async function loadEvents(){try{let j=await req('/api/irissa/events');events.textContent=JSON.stringify(j,null,2)}catch(e){events.textContent=e.message}}
 async function createJob(){try{let j=await req('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:title.value,description:desc.value})});jid.value=j.id;out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
 async function upload(){try{let f=file.files[0],d=new FormData();d.append('scene',scene.value);d.append('file',f);let j=await req('/api/jobs/'+jid.value+'/clips',{method:'POST',body:d});out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
 async function assemble(){try{let j=await req('/api/jobs/'+jid.value+'/assemble',{method:'POST'});out.textContent=JSON.stringify(j,null,2)}catch(e){out.textContent=e.message}}
@@ -112,3 +114,23 @@ def publish(jid:str,authorization:str|None=Header(default=None)):
  result=api.videos().insert(part="snippet,status",body=body,media_body=media).execute()
  c.execute("UPDATE jobs SET status='uploaded_private',youtube_id=? WHERE id=?",(result["id"],jid)); c.commit(); c.close()
  return {"status":"uploaded_private","video_id":result["id"],"url":"https://youtube.com/watch?v="+result["id"],"note":"Private upload only; public release/scheduling is a separate approval step."}
+
+@app.post('/api/irissa/telemetry')
+def ingest_irissa_telemetry(payload:dict,authorization:str|None=Header(default=None)):
+    auth(authorization)
+    channel_id=(payload.get('channel_id') or os.getenv('EXPECTED_CHANNEL_ID') or '').strip()
+    content_key=(payload.get('content_key') or '').strip()
+    metrics=payload.get('metrics')
+    if not isinstance(metrics,dict):
+        raise HTTPException(400,'metrics must be an object of supported numeric values')
+    try:
+        return irissa.ingest_snapshot(channel_id,content_key,metrics,payload.get('captured_at'))
+    except (ValueError,TypeError) as exc:
+        raise HTTPException(400,str(exc))
+
+@app.get('/api/irissa/events')
+def get_irissa_events(status:str|None=None,limit:int=100,authorization:str|None=Header(default=None)):
+    auth(authorization)
+    return {'events':irissa.list_events(status=status,limit=limit),
+            'metrics_supported':list(irissa.METRICS),
+            'automation_status':'policy core connected; analytics scheduler and generation adapter not configured'}
