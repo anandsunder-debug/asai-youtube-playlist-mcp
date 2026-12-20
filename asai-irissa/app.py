@@ -666,6 +666,7 @@ def _control_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER NOT NULL,
         timestamp TEXT NOT NULL, actor TEXT NOT NULL, operation TEXT NOT NULL,
         detail TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS control_rule_state (rule_id TEXT PRIMARY KEY, active_polls INTEGER NOT NULL DEFAULT 0, clear_polls INTEGER NOT NULL DEFAULT 0, last_observed TEXT NOT NULL)""")
     conn.commit()
     return conn
 
@@ -692,14 +693,27 @@ def _raise_control_event(rule_id, severity, title, evidence, proposed_action, co
     conn.commit()
     conn.close()
 
+def _rule_state(rule_id, active):
+    now = datetime.now(timezone.utc).isoformat()
+    conn = _control_db()
+    row = conn.execute("SELECT active_polls,clear_polls FROM control_rule_state WHERE rule_id=?", (rule_id,)).fetchone()
+    active_polls = (int(row["active_polls"])+1) if active and row else (1 if active else 0)
+    clear_polls = 0 if active else ((int(row["clear_polls"])+1) if row else 1)
+    conn.execute("""INSERT INTO control_rule_state(rule_id,active_polls,clear_polls,last_observed) VALUES(?,?,?,?) ON CONFLICT(rule_id) DO UPDATE SET active_polls=excluded.active_polls, clear_polls=excluded.clear_polls, last_observed=excluded.last_observed""", (rule_id,active_polls,clear_polls,now))
+    conn.commit()
+    conn.close()
+    return active_polls,clear_polls
+
 def _resolve_control_event(rule_id, context="monitored_sample"):
+    _, clear_polls = _rule_state(rule_id, False)
+    if clear_polls < 3:
+        return
     fingerprint = hashlib.sha256((rule_id + "|" + context).encode()).hexdigest()
     conn = _control_db()
-    rows = conn.execute("SELECT id,status FROM control_events WHERE fingerprint=? AND status IN ('pending_approval','executed')",
-        (fingerprint,)).fetchall()
+    rows = conn.execute("SELECT id,status FROM control_events WHERE fingerprint=? AND status IN ('pending_approval','executed')", (fingerprint,)).fetchall()
     for row in rows:
         conn.execute("UPDATE control_events SET status='resolved' WHERE id=?", (row["id"],))
-        _audit(conn, row["id"], "system", "condition_recovered", "Rule condition absent for three consecutive successful polls.")
+        _audit(conn,row["id"],"system","condition_recovered","Condition absent for three consecutive successful polls; event resolved.")
     conn.commit()
     conn.close()
 
@@ -773,8 +787,15 @@ def _evaluate_live_rules(history, interval_seconds):
             "Inspect breadth, distribution entropy and velocity stability; validate against private Analytics before intervention."))
     else:
         _resolve_control_event("LIVE-FSRI-DROP")
+    active_ids = {rule[0] for rule in rules}
+    known_ids = ["LIVE-REACH-DECLINE","LIVE-BREAKOUT","LIVE-PILLAR-CONCENTRATION","LIVE-FSRI-DROP"]
+    for rule_id in known_ids:
+        if rule_id not in active_ids:
+            _resolve_control_event(rule_id, context="monitored_sample")
     for rule in rules:
-        _raise_control_event(*rule, context="monitored_sample")
+        active_polls, _ = _rule_state(rule[0], True)
+        if active_polls >= 2:
+            _raise_control_event(*rule, context="monitored_sample")
 
 def _control_room_panel():
     st.subheader("Metric-driven action queue")
@@ -820,8 +841,19 @@ def _control_room_panel():
             audit_df = pd.DataFrame([dict(x) for x in audit])
             st.dataframe(audit_df,use_container_width=True,hide_index=True)
             st.download_button("Export audit ledger CSV",audit_df.to_csv(index=False),"irissa_audit.csv","text/csv")
-    st.info("Lifecycle: detected → pending approval → approved/internal action or dismissed → resolved after recovery. Repeated evidence updates the active event instead of opening duplicates.")
+    st.info("Lifecycle: detected → pending approval → approved/internal action or dismissed → resolved after recovery. Rules require two consecutive positive polls to open an incident; repeated evidence updates the active event. Recovery requires three consecutive successful clear polls.")
     st.warning("Safeguards: no auto-publishing, playlist edits, channel-setting changes or external actions; missing data is not zero; public counters are sample-level; proxy scores are not the verified five-dimension F-SRI. SQLite audit storage is local to the Render instance and may reset on redeploy/restart unless a persistent disk is configured. Export the CSV ledger for retention.")
+
+def _record_poll_health(success, detail=""):
+    rule_id = "LIVE-TELEMETRY-HEALTH"
+    active_polls, clear_polls = _rule_state(rule_id, not success)
+    if not success and active_polls >= 3:
+        _raise_control_event(rule_id,"high","YouTube telemetry polling is failing",
+            f"Three or more consecutive poll failures. Latest detail: {detail[:300]}",
+            "Check API quota, key permissions, endpoint availability and monitored video IDs; missing telemetry is not zero.",
+            context="youtube_public_poll")
+    elif success and clear_polls >= 3:
+        _resolve_control_event(rule_id,context="youtube_public_poll")
 
 @st.fragment(run_every=live_interval)
 def _live_pulse_panel():
@@ -837,6 +869,7 @@ def _live_pulse_panel():
         if not rows:
             st.warning("The API returned no accessible public video statistics for these IDs.")
             return
+        _record_poll_health(True)
         stats = pd.DataFrame(rows)
         enriched = live_source.merge(stats, on="video_id", how="inner", suffixes=("_catalogue", "_live"))
         enriched["pillar"] = enriched["pillar"].fillna("Needs review") if "pillar" in enriched else "Unmapped"
@@ -890,8 +923,10 @@ def _live_pulse_panel():
         st.warning("Public view counts include co-views and are not engaged views. This panel cannot see Shorts-feed attribution, unique/returning viewers, watch time or private Studio metrics. Session history resets when the session/server restarts; export it to retain a copy.")
     except requests.HTTPError as exc:
         detail = exc.response.text[:500] if exc.response is not None else str(exc)
+        _record_poll_health(False,detail)
         st.error(f"YouTube API request failed: {detail}")
     except Exception as exc:
+        _record_poll_health(False,str(exc))
         st.error(f"Live polling unavailable: {exc}")
 
 _live_pulse_panel()
