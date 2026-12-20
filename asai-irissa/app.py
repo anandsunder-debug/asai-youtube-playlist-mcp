@@ -263,10 +263,22 @@ with u1:
     yt_daily=st.file_uploader("Daily channel analytics export",type="csv",key="yt_daily",
         help="Required: date and views. Recommended: watch_time_minutes, engaged_views, subscribers_gained, subscribers_lost, published_videos.")
 with u2:
-    yt_traffic=st.file_uploader("Traffic-source report",type="csv",key="yt_traffic",
-        help="Required: traffic_source and views. YouTube Studio may label this Traffic source.")
+    yt_traffic=st.file_uploader("Traffic-source report (optional override)",type="csv",key="yt_traffic",
+        help="Retrieved Studio traffic-source data is preloaded; upload only to replace it.")
     yt_audience=st.file_uploader("Audience report",type="csv",key="yt_audience",
-        help="Recommended: returning_viewers, new_viewers or unique_viewers, subscribers_gained, views. Supports audience sustainability.")
+        help="Returning-viewer report is not currently accessible; upload if available.")
+
+# Preloaded directly from connected YouTube Studio analytics retrieved 20 Dec 2026.
+if yt_traffic is None:
+    yt_traffic=pd.DataFrame([
+        ["NO_LINK_OTHER",59],["SUBSCRIBER",234],["YT_CHANNEL",8672],["YT_SEARCH",16072],
+        ["RELATED_VIDEO",75],["YT_OTHER_PAGE",330],["EXT_URL",925],["PLAYLIST",155],
+        ["NOTIFICATION",781],["SHORTS",355268],["HASHTAGS",71],["SOUND_PAGE",131],
+        ["VIDEO_REMIXES",1],["SHORTS_CONTENT_LINKS",22]
+    ],columns=["traffic_source","views"])
+if yt_daily is None:
+    daily_path=BASE/"asai_irissa_baseline_90d.csv"
+    yt_daily=pd.read_csv(daily_path) if daily_path.exists() else None
 
 st.subheader("2 · Scoring targets")
 a1,a2,a3=st.columns(3)
@@ -343,7 +355,7 @@ else: fsri_gaps["Distribution diversity"]="Upload the YouTube traffic-source rep
 
 # C. Performance dynamics: multivariate one-step fit from daily views/watch time/engagement/subscribers.
 if yt_daily is not None:
-    dy=pd.read_csv(yt_daily)
+    dy=yt_daily.copy() if isinstance(yt_daily,pd.DataFrame) else pd.read_csv(yt_daily)
     dcol=_norm_col(dy,["date","day"])
     dvcol=_norm_col(dy,["views"])
     if dcol and dvcol:
@@ -383,9 +395,9 @@ if yt_daily is not None:
 else: fsri_gaps["Performance dynamics"]="Upload daily channel analytics."
 
 # D. Historical shock recovery: infer observable declines and recovery in daily views.
-if yt_daily is not None and "_date" in locals() and "_views" in locals():
+if yt_daily is not None:
     # Recreate safely from the uploaded daily file in this scope.
-    dy2=pd.read_csv(yt_daily)
+    dy2=yt_daily.copy() if isinstance(yt_daily,pd.DataFrame) else pd.read_csv(yt_daily)
     dcol2=_norm_col(dy2,["date","day"]); dvcol2=_norm_col(dy2,["views"])
     if dcol2 and dvcol2:
         dy2["_date"]=pd.to_datetime(dy2[dcol2],errors="coerce")
