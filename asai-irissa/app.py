@@ -38,7 +38,6 @@ with st.sidebar:
     video_file=st.file_uploader("Video-level analytics CSV",type="csv",help="Required: video_id, title, pillar, views. Optional: engaged_views, subscribers_gained.")
     traffic_file=st.file_uploader("Traffic-source CSV",type="csv",help="Required: source, views.")
     daily_file=st.file_uploader("Daily analytics CSV",type="csv",help="Required: date or day, views, engagedViews, subscribersGained.")
-    golden_file=st.file_uploader("Four-golden-signals telemetry CSV",type="csv",help="Required columns: timestamp, latency_ms, error_rate_pct, saturation_pct. Traffic is measured from live view-counter deltas.")
     st.caption("CSV uploads are processed in this session only; no data is sent to YouTube.")
     st.divider()
     st.markdown("**Pillar taxonomy**")
@@ -350,10 +349,10 @@ if yt_daily is not None:
         dy["_views"]=pd.to_numeric(dy[dvcol],errors="coerce")
         metric_cols=[("_views","views")]
         for key,cands in [
-            ("watch_time","watch_time_minutes","estimated_minutes_watched","watch_time_hours"),
-            ("engaged","engaged_views","engagedviews"),
-            ("subs_gained","subscribers_gained","subscribers"),
-            ("subs_lost","subscribers_lost")
+            ("watch_time",["watch_time_minutes","estimated_minutes_watched","watch_time_hours"]),
+            ("engaged",["engaged_views","engagedviews"]),
+            ("subs_gained",["subscribers_gained","subscribers"]),
+            ("subs_lost",["subscribers_lost"])
         ]:
             c=_norm_col(dy,list(cands))
             if c:
