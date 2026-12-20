@@ -678,6 +678,15 @@ def _raise_control_event(rule_id, severity, title, evidence, proposed_action, co
     now = datetime.now(timezone.utc).isoformat()
     fingerprint = hashlib.sha256((rule_id + "|" + context).encode()).hexdigest()
     conn = _control_db()
+    conn.execute("""CREATE TABLE IF NOT EXISTS control_rule_state (
+        fingerprint TEXT PRIMARY KEY, clear_polls INTEGER NOT NULL DEFAULT 0,
+        active_polls INTEGER NOT NULL DEFAULT 0, last_evaluated TEXT NOT NULL)""")
+    state = conn.execute("SELECT * FROM control_rule_state WHERE fingerprint=?", (fingerprint,)).fetchone()
+    active_polls = (state["active_polls"] if state else 0) + 1
+    conn.execute("""INSERT INTO control_rule_state(fingerprint,clear_polls,active_polls,last_evaluated)
+        VALUES(?,0,?,?) ON CONFLICT(fingerprint) DO UPDATE SET
+        clear_polls=0,active_polls=excluded.active_polls,last_evaluated=excluded.last_evaluated""",
+        (fingerprint, active_polls, now))
     row = conn.execute("SELECT id FROM control_events WHERE fingerprint=? AND status IN ('pending_approval','executed') ORDER BY id DESC LIMIT 1",
         (fingerprint,)).fetchone()
     if row:
@@ -705,15 +714,28 @@ def _rule_state(rule_id, active):
     return active_polls,clear_polls
 
 def _resolve_control_event(rule_id, context="monitored_sample"):
-    _, clear_polls = _rule_state(rule_id, False)
-    if clear_polls < 3:
-        return
+    # Recovery requires three consecutive successful evaluations without the trigger.
     fingerprint = hashlib.sha256((rule_id + "|" + context).encode()).hexdigest()
     conn = _control_db()
-    rows = conn.execute("SELECT id,status FROM control_events WHERE fingerprint=? AND status IN ('pending_approval','executed')", (fingerprint,)).fetchall()
-    for row in rows:
-        conn.execute("UPDATE control_events SET status='resolved' WHERE id=?", (row["id"],))
-        _audit(conn,row["id"],"system","condition_recovered","Condition absent for three consecutive successful polls; event resolved.")
+    conn.execute("""CREATE TABLE IF NOT EXISTS control_rule_state (
+        fingerprint TEXT PRIMARY KEY, clear_polls INTEGER NOT NULL DEFAULT 0,
+        active_polls INTEGER NOT NULL DEFAULT 0, last_evaluated TEXT NOT NULL)""")
+    state = conn.execute("SELECT * FROM control_rule_state WHERE fingerprint=?", (fingerprint,)).fetchone()
+    clear_polls = (state["clear_polls"] if state else 0) + 1
+    active_polls = state["active_polls"] if state else 0
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute("""INSERT INTO control_rule_state(fingerprint,clear_polls,active_polls,last_evaluated)
+        VALUES(?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET
+        clear_polls=excluded.clear_polls,last_evaluated=excluded.last_evaluated""",
+        (fingerprint, clear_polls, active_polls, now))
+    if clear_polls >= 3:
+        rows = conn.execute("SELECT id,status FROM control_events WHERE fingerprint=? AND status IN ('pending_approval','executed')",
+            (fingerprint,)).fetchall()
+        for row in rows:
+            conn.execute("UPDATE control_events SET status='resolved' WHERE id=?", (row["id"],))
+            _audit(conn, row["id"], "system", "condition_recovered",
+                   "Three consecutive successful evaluations showed the trigger had cleared.")
+        conn.execute("UPDATE control_rule_state SET active_polls=0 WHERE fingerprint=?", (fingerprint,))
     conn.commit()
     conn.close()
 
@@ -743,59 +765,63 @@ def _decide_control_event(event_id, decision):
     return True
 
 def _evaluate_live_rules(history, interval_seconds):
-    # All thresholds are conservative heuristics over the monitored public-video sample.
+    # Rules operate only on successful public-counter snapshots from the monitored sample.
+    # These are operational heuristics, not YouTube Studio reach or traffic-source metrics.
     if len(history) < 5:
         return
-    totals = [sum(x.values()) for x in history]
-    velocities = [max(0, totals[i]-totals[i-1])*60.0/max(1,interval_seconds) for i in range(1,len(totals))]
+    totals = [sum(int(v) for v in snap.values()) for snap in history]
+    velocities = [max(0, totals[i]-totals[i-1])*60.0/max(1,interval_seconds)
+                  for i in range(1,len(totals))]
     if len(velocities) < 4:
         return
+
     baseline = float(np.median(velocities[:-1]))
     current = float(velocities[-1])
     rules = []
+
+    # Three consecutive evaluations below half of a non-trivial baseline.
     if baseline >= 1.0 and current < 0.5*baseline:
         rules.append(("LIVE-REACH-DECLINE","high","Monitored view velocity has declined",
-            f"Current {current:.2f} views/min is below 50% of preceding median {baseline:.2f} views/min.",
-            "Compare video-level reach and recent publishing changes; prepare a recovery content experiment."))
+            f"Current {current:.2f} views/min is below 50% of preceding median {baseline:.2f} views/min. Sample: {len(history)} successful snapshots.",
+            "Review video-level public-counter deltas, publishing cadence and recent content changes; prepare a recovery experiment for approval."))
     else:
         _resolve_control_event("LIVE-REACH-DECLINE")
-    if baseline >= 1.0 and current > 2.5*baseline:
+
+    # Breakout requires two successive readings above 2.5x the preceding median.
+    breakout = baseline >= 1.0 and current > 2.5*baseline
+    previous_breakout = len(velocities) >= 2 and baseline >= 1.0 and velocities[-2] > 2.5*baseline
+    if breakout and previous_breakout:
         rules.append(("LIVE-BREAKOUT","medium","Unusual monitored view-velocity increase",
-            f"Current {current:.2f} views/min exceeds 2.5x preceding median {baseline:.2f} views/min.",
-            "Inspect the breakout video, topic and format; draft a related follow-up for owner review."))
+            f"Current {current:.2f} views/min exceeds 2.5x preceding median {baseline:.2f} views/min for two successive intervals.",
+            "Inspect the breakout video and topic; draft a related follow-up for owner review. Do not auto-publish."))
     else:
         _resolve_control_event("LIVE-BREAKOUT")
-    latest = history[-1]
-    prior = history[-2]
+
+    latest, prior = history[-1], history[-2]
     increments = {k:max(0,int(latest.get(k,0))-int(prior.get(k,0))) for k in latest}
     increment_total = sum(increments.values())
-    if increment_total >= 10:
-        concentration = max(increments.values()) / increment_total
-        if concentration >= 0.80:
-            pillar = max(increments, key=increments.get)
-            rules.append(("LIVE-PILLAR-CONCENTRATION","medium","Growth is concentrated in one content pillar",
-                f"{pillar} contributed {concentration:.0%} of the monitored sample's latest observed view gain ({increment_total:,} views).",
-                "Review portfolio exposure and identify a second pillar to test; do not infer traffic-source attribution."))
-        else:
-            _resolve_control_event("LIVE-PILLAR-CONCENTRATION")
-    # F-SRI proxy deterioration: compute only when enough snapshots exist.
+    concentration = max(increments.values())/increment_total if increment_total else 0.0
+    if increment_total >= 10 and concentration >= 0.80:
+        pillar = max(increments, key=increments.get)
+        rules.append(("LIVE-PILLAR-CONCENTRATION","medium","Growth is concentrated in one content pillar",
+            f"{pillar} contributed {concentration:.0%} of the monitored sample's latest observed gain ({increment_total:,} views).",
+            "Review portfolio exposure and identify a second pillar to test. This is pillar concentration, not Shorts-feed attribution."))
+    else:
+        _resolve_control_event("LIVE-PILLAR-CONCENTRATION")
+
+    # The proxy is intentionally kept distinct from the verified five-dimension F-SRI.
     scores = [_live_fscore(history[:i])[0] for i in range(3,len(history)+1)]
     valid_scores = [x for x in scores if x is not None]
-    if len(valid_scores) >= 2 and valid_scores[-2] - valid_scores[-1] >= 12:
+    if len(valid_scores) >= 3 and valid_scores[-3] - valid_scores[-1] >= 12:
         rules.append(("LIVE-FSRI-DROP","high","Live structural proxy deteriorated",
-            f"Proxy fell {valid_scores[-2]-valid_scores[-1]:.1f} points between successful polls.",
-            "Inspect breadth, distribution entropy and velocity stability; validate against private Analytics before intervention."))
+            f"Proxy fell {valid_scores[-3]-valid_scores[-1]:.1f} points across two successful poll intervals.",
+            "Inspect breadth, distribution entropy and velocity stability; validate with private YouTube Analytics before intervention."))
     else:
         _resolve_control_event("LIVE-FSRI-DROP")
-    active_ids = {rule[0] for rule in rules}
-    known_ids = ["LIVE-REACH-DECLINE","LIVE-BREAKOUT","LIVE-PILLAR-CONCENTRATION","LIVE-FSRI-DROP"]
-    for rule_id in known_ids:
-        if rule_id not in active_ids:
-            _resolve_control_event(rule_id, context="monitored_sample")
+
     for rule in rules:
-        active_polls, _ = _rule_state(rule[0], True)
-        if active_polls >= 2:
-            _raise_control_event(*rule, context="monitored_sample")
+        _raise_control_event(*rule, context="monitored_sample")
+
 
 def _control_room_panel():
     st.subheader("Metric-driven action queue")
