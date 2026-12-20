@@ -333,7 +333,7 @@ else: fsri_gaps["Content portfolio diversity"]="Upload the complete video-level 
 
 # B. Distribution diversity: measured from YouTube's own traffic-source report.
 if yt_traffic is not None:
-    tr=pd.read_csv(yt_traffic)
+    tr=yt_traffic.copy() if isinstance(yt_traffic,pd.DataFrame) else pd.read_csv(yt_traffic)
     scol=_norm_col(tr,["traffic_source","traffic source","source"])
     tvcol=_norm_col(tr,["views"])
     if scol and tvcol:
