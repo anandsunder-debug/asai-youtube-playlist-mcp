@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: asai-irissa-production-engine
+    runtime: python
+    plan: starter
+    region: singapore
+    rootDir: production-engine
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ENGINE_ADMIN_TOKEN
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REFRESH_TOKEN
+        sync: false
+      - key: EXPECTED_CHANNEL_ID
+        value: UCcVTqiJwpRyEkHDGUTv0hhg
