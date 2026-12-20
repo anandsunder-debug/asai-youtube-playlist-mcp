@@ -36,14 +36,16 @@ traffic_default = pd.DataFrame([
 ],columns=["source","views"])
 
 with st.sidebar:
-    st.header("Data controls")
-    video_file=st.file_uploader("Video-level analytics CSV",type="csv",help="Required: video_id, title, pillar, views. Optional: engaged_views, subscribers_gained.")
-    traffic_file=st.file_uploader("Traffic-source CSV",type="csv",help="Required: source, views.")
-    daily_file=st.file_uploader("Daily analytics CSV",type="csv",help="Required: date or day, views, engagedViews, subscribersGained.")
-    st.caption("CSV uploads are processed in this session only; no data is sent to YouTube.")
+    st.header("Data status")
+    st.success("YouTube Studio daily analytics and traffic-source data are preloaded.")
+    st.info("Video-to-pillar mapping and returning-viewer history are not yet available. The dashboard shows an explicitly partial score until those inputs can be retrieved.")
     st.divider()
     st.markdown("**Pillar taxonomy**")
-    st.caption("Seven editorial pillars. Unclassified videos should be reviewed rather than force-assigned.")
+    st.caption("Seven editorial pillars; the current top-video sample is mapped only where the title supports it.")
+
+video_file=None
+traffic_file=None
+daily_file=None
 
 if video_file:
     videos=pd.read_csv(video_file)
@@ -254,31 +256,17 @@ with st.expander("Metric definition and boundaries",expanded=False):
     Data sources: YouTube Studio Advanced Mode exports (video, daily, traffic source and audience reports). The dashboard does not assume access to private YouTube Analytics API credentials.
     """)
 
-st.subheader("1 · Upload YouTube Studio exports")
-st.write("Use the same reporting window for every export. Export from YouTube Studio → Analytics → Advanced Mode → Export current view.")
-u1,u2=st.columns(2)
-with u1:
-    yt_catalogue=st.file_uploader("Video-level export + pillar mapping",type="csv",key="yt_catalogue",
-        help="Required: video_id or title, views. Add a pillar column using the seven ASAI pillar names. Include every video in the window.")
-    yt_daily=st.file_uploader("Daily channel analytics export",type="csv",key="yt_daily",
-        help="Required: date and views. Recommended: watch_time_minutes, engaged_views, subscribers_gained, subscribers_lost, published_videos.")
-with u2:
-    yt_traffic=st.file_uploader("Traffic-source report (optional override)",type="csv",key="yt_traffic",
-        help="Retrieved Studio traffic-source data is preloaded; upload only to replace it.")
-    yt_audience=st.file_uploader("Audience report",type="csv",key="yt_audience",
-        help="Returning-viewer report is not currently accessible; upload if available.")
-
-# Preloaded directly from connected YouTube Studio analytics retrieved 20 Dec 2026.
-if yt_traffic is None:
-    yt_traffic=pd.DataFrame([
-        ["NO_LINK_OTHER",59],["SUBSCRIBER",234],["YT_CHANNEL",8672],["YT_SEARCH",16072],
-        ["RELATED_VIDEO",75],["YT_OTHER_PAGE",330],["EXT_URL",925],["PLAYLIST",155],
-        ["NOTIFICATION",781],["SHORTS",355268],["HASHTAGS",71],["SOUND_PAGE",131],
-        ["VIDEO_REMIXES",1],["SHORTS_CONTENT_LINKS",22]
-    ],columns=["traffic_source","views"])
-if yt_daily is None:
-    daily_path=BASE/"asai_irissa_baseline_90d.csv"
-    yt_daily=pd.read_csv(daily_path) if daily_path.exists() else None
+st.subheader("1 · Retrieved YouTube Studio data")
+st.success("Daily analytics (82 returned observations) and traffic-source report (14 categories) are preloaded. No CSV upload is required.")
+yt_catalogue=None
+yt_daily=load_baseline()
+yt_traffic=pd.DataFrame([
+    ["NO_LINK_OTHER",59],["SUBSCRIBER",234],["YT_CHANNEL",8672],["YT_SEARCH",16072],
+    ["RELATED_VIDEO",75],["YT_OTHER_PAGE",330],["EXT_URL",925],["PLAYLIST",155],
+    ["NOTIFICATION",781],["SHORTS",355268],["HASHTAGS",71],["SOUND_PAGE",131],
+    ["VIDEO_REMIXES",1],["SHORTS_CONTENT_LINKS",22]
+],columns=["traffic_source","views"])
+yt_audience=None
 
 st.subheader("2 · Scoring targets")
 a1,a2,a3=st.columns(3)
@@ -329,7 +317,7 @@ if yt_catalogue is not None:
             fsri_notes["Content portfolio diversity"]=f"{len(valid)} videos; seven pillars; normalized entropy {entropy:.3f}; HHI {hhi:.3f}; top-three share {top3:.1%}."
         else: fsri_gaps["Content portfolio diversity"]="Need complete non-negative video rows, all seven ASAI pillar labels and non-zero views."
     else: fsri_gaps["Content portfolio diversity"]="Video export needs video_id/title, views and a manually mapped pillar column."
-else: fsri_gaps["Content portfolio diversity"]="Upload the complete video-level report with pillar mapping."
+else: fsri_gaps["Content portfolio diversity"]="Complete video-to-pillar catalogue not yet retrieved; top-six sample is not a full portfolio census."
 
 # B. Distribution diversity: measured from YouTube's own traffic-source report.
 if yt_traffic is not None:
@@ -455,36 +443,42 @@ if yt_audience is not None:
             fsri_notes["Audience sustainability"]=f"{len(z)} audience rows; subscriber conversion {conv:.3f}/1k views; returning viewers {returning:.1f}%."
         else: fsri_gaps["Audience sustainability"]="Audience rows contain invalid or incomplete values."
     else: fsri_gaps["Audience sustainability"]="Audience report needs subscribers_gained, views, returning_viewers and total_viewers/unique_viewers."
-else: fsri_gaps["Audience sustainability"]="Upload an audience report including returning and total/unique viewers."
+else: fsri_gaps["Audience sustainability"]="Returning-viewer and total/unique-viewer series not yet retrieved."
 
-st.subheader("3 · Channel resilience scorecard")
-dims=[
-    ("Content portfolio diversity",0.25),
-    ("Distribution diversity",0.20),
-    ("Performance dynamics",0.25),
-    ("Historical shock recovery",0.20),
-    ("Audience sustainability",0.10)
-]
-rows=[]
-for name,weight in dims:
-    val=fsri.get(name)
-    rows.append({"Dimension":name,"Weight":f"{weight:.0%}","Score":("Not scoreable" if val is None else f"{100*val:.1f}/100"),"Evidence":fsri_notes.get(name,fsri_gaps.get(name,""))})
-st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
-coverage=sum(1 for name,w in dims if fsri.get(name) is not None)/len(dims)
-st.metric("Evidence coverage",f"{coverage:.0%}")
-if all(fsri.get(name) is not None for name,w in dims):
-    score=100*np.exp(sum(w*np.log(max(float(fsri[name]),1e-12)) for name,w in dims))
-    st.success("All five channel dimensions are measurable from the uploaded YouTube Analytics exports.")
-    c1,c2=st.columns(2)
-    c1.metric("YouTube Channel F-SRI",f"{score:.1f}/100")
-    c2.metric("Data completeness","5 of 5 dimensions")
-    st.progress(float(np.clip(score/100,0,1)))
-    band="Highly resilient" if score>=90 else "Resilient" if score>=75 else "Moderately resilient" if score>=60 else "Structurally vulnerable" if score>=40 else "Critical resilience weakness"
-    st.info(f"Provisional management band: **{band}**. Validate bands against future channel outcomes.")
+st.subheader("3 · Channel F-SRI score and trend")
+# A transparent available-evidence nowcast: score only dimensions actually measured.
+available_names=[n for n in ["Distribution diversity","Performance dynamics","Historical shock recovery"] if fsri.get(n) is not None]
+available_weights={"Distribution diversity":0.20,"Performance dynamics":0.25,"Historical shock recovery":0.20}
+if available_names:
+    wsum=sum(available_weights[n] for n in available_names)
+    partial=100*np.exp(sum((available_weights[n]/wsum)*np.log(max(float(fsri[n]),1e-6)) for n in available_names))
+    st.metric("Provisional F-SRI · available dimensions",f"{partial:.1f}/100")
+    st.caption("Partial nowcast only; weights are renormalized across measured dimensions. It is not the full five-dimension Channel F-SRI.")
+    st.write("Included: "+", ".join(available_names))
+    st.write("Not yet included: content portfolio diversity (complete video/pillar census) and audience sustainability (returning-viewer series).")
 else:
-    st.warning(f"Overall F-SRI withheld: {5-int(coverage*5)} dimension(s) are not scoreable. Missing analytics are not treated as zero.")
-    for name,w in dims:
-        if fsri.get(name) is None: st.write(f"**{name}:** {fsri_gaps.get(name,'Evidence unavailable')}")
+    st.warning("A score cannot be computed until at least one dimension is measurable.")
+
+# Trend: rolling 30-observation views trajectory, with dates left as returned (no zero-fill).
+dytrend=yt_daily.copy() if isinstance(yt_daily,pd.DataFrame) else pd.read_csv(yt_daily)
+dc=_norm_col(dytrend,["date","day"]); vc=_norm_col(dytrend,["views"])
+if dc and vc:
+    dytrend["_date"]=pd.to_datetime(dytrend[dc],errors="coerce")
+    dytrend["_views"]=pd.to_numeric(dytrend[vc],errors="coerce")
+    dytrend=dytrend.dropna(subset=["_date","_views"]).sort_values("_date")
+    dytrend["7-observation mean"]=dytrend["_views"].rolling(7,min_periods=3).mean()
+    dytrend["30-observation mean"]=dytrend["_views"].rolling(30,min_periods=10).mean()
+    st.plotly_chart(px.line(dytrend,x="_date",y=["_views","7-observation mean","30-observation mean"],title="ASAI daily views · observed trend"),use_container_width=True)
+    st.caption(f"{len(dytrend)} returned daily rows. Missing dates are not filled with zero; moving averages are observation-based, not calendar-day averages.")
+    st.dataframe(dytrend[["_date","_views","7-observation mean","30-observation mean"]].tail(20),use_container_width=True,hide_index=True)
+
+st.subheader("4 · Dimension scorecard")
+rows=[]
+for name,weight in [("Content portfolio diversity",.25),("Distribution diversity",.20),("Performance dynamics",.25),("Historical shock recovery",.20),("Audience sustainability",.10)]:
+    val=fsri.get(name)
+    rows.append({"Dimension":name,"Weight":f"{weight:.0%}","Score":"Not measured" if val is None else f"{100*val:.1f}/100","Evidence":fsri_notes.get(name,fsri_gaps.get(name,""))})
+st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
+st.warning("The full five-dimension F-SRI remains withheld until all five dimensions have adequate evidence. The partial score above is a transparent interim indicator, not a substitute.")
 
 st.subheader("4 · What YouTube analytics can and cannot tell us")
 st.markdown("""
