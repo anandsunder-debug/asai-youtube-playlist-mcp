@@ -17,7 +17,7 @@ h1{font-size:clamp(25px,5vw,42px);margin:4px 0}p{color:var(--muted);line-height:
 <section class="grid">
 <div class="metric"><b id="count">—</b><span>Content nodes</span></div><div class="metric"><b id="themes">—</b><span>Theme clusters</span></div><div class="metric"><b id="edges">—</b><span>Theme connections</span></div><div class="metric"><b id="ideas">—</b><span>Emergent hypotheses</span></div>
 </section>
-<section class="panel"><div class="toolbar"><label for="token">Engine admin token</label><input id="token" type="password" placeholder="ENGINE_ADMIN_TOKEN"><label for="dataset">Load authorized content observations (JSON)</label><input id="dataset" type="file" accept=".json,application/json"><button id="analyze">Analyze universe</button></div><p class="muted">Expected JSON: an array of records with content_id, title, tags, language, format, views, engaged_views, avg_viewed_pct and subscribers. Data is processed by the authenticated engine; no sample channel data is fabricated.</p><div id="status" class="muted">Waiting for an authorized dataset.</div></section>
+<section class="panel"><div class="toolbar"><label for="token">Engine admin token</label><input id="token" type="password" placeholder="ENGINE_ADMIN_TOKEN"><label for="dataset">Load authorized content observations (JSON)</label><input id="dataset" type="file" accept=".json,application/json"><button id="analyze">Analyze JSON</button><button id="connect">Connect YouTube</button><button id="sync">Sync live channel</button></div><p class="muted">Expected JSON: an array of records with content_id, title, tags, language, format, views, engaged_views, avg_viewed_pct and subscribers. Data is processed by the authenticated engine; no sample channel data is fabricated.</p><div id="status" class="muted">Waiting for an authorized dataset.</div></section>
 <section class="panel"><div class="eyebrow">STRUCTURAL MAP</div><svg id="map" viewBox="0 0 1000 520" role="img" aria-label="Content and theme relationship graph"><g id="links"></g><g id="nodes"></g></svg><div class="empty" id="empty"><strong>The universe is waiting to be observed.</strong>Connect verified channel observations to reveal ASAI's real content clusters.</div></section>
 <section class="panel"><div class="eyebrow">EMERGENCE RADAR</div><h2>What could ASAI become next?</h2><div id="opportunities" class="muted">No hypotheses until real observations are analyzed.</div></section>
 <section class="panel"><div class="eyebrow">SELECTED NODE</div><div id="details" class="muted">Select a node on the map to inspect its evidence.</div></section>
@@ -44,6 +44,21 @@ function render(result){
  $("opportunities").innerHTML=result.opportunities.length?result.opportunities.map(o=>'<div style="padding:12px 0;border-bottom:1px solid #29344b"><b>'+esc(o.theme)+'</b> · '+esc(o.confidence)+' confidence · score '+esc(o.score)+'<p>'+esc(o.hypothesis)+'</p><small>Evidence: '+esc(o.supporting_content_ids.join(", "))+' · '+esc(o.support_count)+' items</small></div>').join(""):"No theme currently meets the minimum evidence threshold.";
  $("status").textContent="Analysis complete. "+g.content_count+" unique content records processed. This is a corpus-level structural view, not a global trend forecast.";
 }
+$("connect").addEventListener("click",async()=>{
+ try{const r=await fetch("/api/irissa/youtube/oauth/start",{headers:{"Authorization":"Bearer "+$("token").value}});
+ const j=await r.json();if(!r.ok)throw Error(j.detail||"Could not start OAuth");
+ window.open(j.authorization_url,"_blank","noopener");$("status").textContent="Google authorization opened. Complete consent, then add the displayed refresh token to Render as YOUTUBE_READONLY_REFRESH_TOKEN.";
+ }catch(e){$("status").textContent=e.message;}
+});
+$("sync").addEventListener("click",async()=>{
+ try{$("status").textContent="Reading ASAI channel metadata and Studio analytics…";
+ const r=await fetch("/api/irissa/youtube/snapshot",{method:"POST",headers:{"Authorization":"Bearer "+$("token").value,"Content-Type":"application/json"},body:JSON.stringify({days:90,max_videos:1000})});
+ const j=await r.json();if(!r.ok)throw Error(j.detail||"YouTube sync failed");
+ const e=await fetch("/api/irissa/evolution/evaluate",{method:"POST",headers:{"Authorization":"Bearer "+$("token").value,"Content-Type":"application/json"},body:JSON.stringify({records:j.records})});
+ const result=await e.json();if(!e.ok)throw Error(result.detail||"Evolution analysis failed");
+ render(result);$("status").textContent="Live sync complete: "+j.coverage.metadata_records+" metadata records; "+j.coverage.analytics_metric_records+" analytics rows. Analytics window "+j.analytics_window.start+" to "+j.analytics_window.end+".";
+ }catch(e){$("status").textContent=e.message;}
+});
 $("analyze").addEventListener("click",async()=>{
  const f=$("dataset").files[0];if(!f){$("status").textContent="Choose a JSON dataset first.";return;}
  try{const data=JSON.parse(await f.text());if(!Array.isArray(data))throw Error("JSON root must be an array of content records.");
