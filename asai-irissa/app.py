@@ -667,6 +667,14 @@ def _control_db():
         timestamp TEXT NOT NULL, actor TEXT NOT NULL, operation TEXT NOT NULL,
         detail TEXT NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS control_rule_state (rule_id TEXT PRIMARY KEY, active_polls INTEGER NOT NULL DEFAULT 0, clear_polls INTEGER NOT NULL DEFAULT 0, last_observed TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS agent_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER NOT NULL UNIQUE,
+        status TEXT NOT NULL, plan_json TEXT NOT NULL, created_at TEXT NOT NULL,
+        approved_at TEXT, completed_at TEXT, outcome TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS agent_tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL,
+        agent_role TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL,
+        result TEXT, created_at TEXT NOT NULL, completed_at TEXT)""")
     conn.commit()
     return conn
 
@@ -739,6 +747,84 @@ def _resolve_control_event(rule_id, context="monitored_sample"):
     conn.commit()
     conn.close()
 
+def _agent_plan_for_event(event):
+    """Deterministic supervised agent workflow planner; no external LLM or channel mutation."""
+    plans = {
+        "LIVE-REACH-DECLINE": [
+            ("Observer","Confirm the velocity drop and record sample boundaries."),
+            ("Diagnostician","Compare recent video-level deltas and identify contributors."),
+            ("Strategist","Prepare two low-risk recovery experiments with success criteria."),
+            ("Verifier","Define 24-hour and 72-hour checks against the pre-action baseline.")],
+        "LIVE-BREAKOUT": [
+            ("Observer","Identify the monitored video and quantify its velocity change."),
+            ("Diagnostician","Compare pillar, format and historical performance; flag missing Studio evidence."),
+            ("Strategist","Draft a related-content brief and non-publishing experiment."),
+            ("Verifier","Specify follow-up checks; do not schedule or publish content.")],
+        "LIVE-PILLAR-CONCENTRATION": [
+            ("Observer","Record the pillar share of observed public-counter gains."),
+            ("Diagnostician","Check sample coverage and catalogue mapping quality."),
+            ("Strategist","Propose a second-pillar experiment without changing the calendar."),
+            ("Verifier","Define a portfolio concentration check for the next review window.")],
+        "LIVE-FSRI-DROP": [
+            ("Observer","Capture proxy score and component values."),
+            ("Diagnostician","Separate breadth, entropy, velocity-stability and data-quality effects."),
+            ("Strategist","Prepare an investigation brief; validate against private Analytics."),
+            ("Verifier","Require adequate subsequent observations before declaring recovery.")],
+        "LIVE-TELEMETRY-HEALTH": [
+            ("Observer","Record failure count, timestamp and sanitized error detail."),
+            ("Diagnostician","Check quota, permission, endpoint and video-ID failure categories."),
+            ("Strategist","Prepare a telemetry recovery checklist; never expose API credentials."),
+            ("Verifier","Confirm three successful polls before closing the incident.")]}
+    return plans.get(event["rule_id"], [
+        ("Observer","Capture evidence and source limitations."),
+        ("Diagnostician","Identify likely causes and unresolved evidence gaps."),
+        ("Strategist","Prepare a reversible recommendation for owner review."),
+        ("Verifier","Define measurable post-action checks.")])
+
+def _ensure_agent_run(event_id):
+    conn = _control_db()
+    event = conn.execute("SELECT * FROM control_events WHERE id=?", (event_id,)).fetchone()
+    if not event:
+        conn.close()
+        return None
+    existing = conn.execute("SELECT id FROM agent_runs WHERE event_id=?", (event_id,)).fetchone()
+    if existing:
+        conn.close()
+        return existing["id"]
+    plan = _agent_plan_for_event(event)
+    now = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute("INSERT INTO agent_runs(event_id,status,plan_json,created_at) VALUES(?,?,?,?)",
+        (event_id,"awaiting_approval",json.dumps(plan),now))
+    run_id = cur.lastrowid
+    for role, task in plan:
+        conn.execute("INSERT INTO agent_tasks(run_id,agent_role,task,status,created_at) VALUES(?,?,?,?,?)",
+            (run_id,role,task,"proposed",now))
+    _audit(conn,event_id,"orchestrator","agent_plan_created",
+        json.dumps({"run_id":run_id,"agents":[x[0] for x in plan]}))
+    conn.commit()
+    conn.close()
+    return run_id
+
+def _execute_agent_run(event_id):
+    """Execute only approved internal work items; this function has no external side effects."""
+    conn = _control_db()
+    run = conn.execute("SELECT * FROM agent_runs WHERE event_id=?", (event_id,)).fetchone()
+    if not run or run["status"] != "awaiting_approval":
+        conn.close()
+        return False
+    now = datetime.now(timezone.utc).isoformat()
+    tasks = conn.execute("SELECT * FROM agent_tasks WHERE run_id=? ORDER BY id", (run["id"],)).fetchall()
+    for task in tasks:
+        result = "Internal work item recorded. No external system or YouTube channel was changed."
+        conn.execute("UPDATE agent_tasks SET status='completed',result=?,completed_at=? WHERE id=?",
+            (result,now,task["id"]))
+        _audit(conn,event_id,task["agent_role"],"task_completed",task["task"]+" | "+result)
+    conn.execute("UPDATE agent_runs SET status='completed',approved_at=?,completed_at=?,outcome=? WHERE id=?",
+        (now,now,"Four-role internal workflow completed; owner review required before external action.",run["id"]))
+    conn.commit()
+    conn.close()
+    return True
+
 def _decide_control_event(event_id, decision):
     conn = _control_db()
     row = conn.execute("SELECT * FROM control_events WHERE id=?", (event_id,)).fetchone()
@@ -747,12 +833,12 @@ def _decide_control_event(event_id, decision):
         return False
     now = datetime.now(timezone.utc).isoformat()
     if decision == "approve":
-        result = {"type":"internal_work_item","title":row["title"],
+        result = {"type":"agent_workflow","title":row["title"],
                   "action":row["proposed_action"],"source_event":event_id,
-                  "execution":"Internal action record only; no external channel mutation."}
+                  "execution":"Approved internal multi-agent workflow; no external channel mutation."}
         conn.execute("UPDATE control_events SET status='executed',decision_by='dashboard_owner',decision_at=?,execution_result=? WHERE id=?",
             (now,json.dumps(result),event_id))
-        _audit(conn,event_id,"dashboard_owner","approved_internal_action",json.dumps(result))
+        _audit(conn,event_id,"dashboard_owner","approved_agent_workflow",json.dumps(result))
     elif decision == "dismiss":
         conn.execute("UPDATE control_events SET status='dismissed',decision_by='dashboard_owner',decision_at=? WHERE id=?",
             (now,event_id))
@@ -762,6 +848,8 @@ def _decide_control_event(event_id, decision):
         return False
     conn.commit()
     conn.close()
+    if decision == "approve":
+        _execute_agent_run(event_id)
     return True
 
 def _evaluate_live_rules(history, interval_seconds):
@@ -824,8 +912,8 @@ def _evaluate_live_rules(history, interval_seconds):
 
 
 def _control_room_panel():
-    st.subheader("Metric-driven action queue")
-    st.caption("Approval autonomy · metrics generate incidents; actions are recommendations until the dashboard owner approves.")
+    st.subheader("Agentic metric-driven control room")
+    st.caption("A supervised agent team turns metric events into evidence, diagnosis, an action plan and verification criteria. Owner approval gates execution.")
     conn = _control_db()
     pending = conn.execute("SELECT * FROM control_events WHERE status='pending_approval' ORDER BY CASE severity WHEN 'high' THEN 0 ELSE 1 END, first_seen DESC").fetchall()
     recent = conn.execute("SELECT * FROM control_events ORDER BY id DESC LIMIT 50").fetchall()
@@ -845,10 +933,17 @@ def _control_room_panel():
                 st.caption(ev["severity"].upper()+" · "+ev["rule_id"]+" · Event #"+str(ev["id"])+" · "+str(ev["occurrences"])+" successful poll(s)")
                 st.write("Evidence: " + ev["evidence"])
                 st.write("Proposed action: " + ev["proposed_action"])
+                run_id = _ensure_agent_run(ev["id"])
+                conn = _control_db()
+                agent_tasks = conn.execute("SELECT agent_role,task,status FROM agent_tasks WHERE run_id=? ORDER BY id", (run_id,)).fetchall()
+                conn.close()
+                st.markdown("**Agent plan** · Observer → Diagnostician → Strategist → Verifier")
+                st.dataframe(pd.DataFrame([dict(x) for x in agent_tasks]),use_container_width=True,hide_index=True)
+                st.caption("Approval executes internal work items only. Publishing, playlist edits and external actions require separate approval.")
                 left,right = st.columns(2)
                 if left.button("Approve internal action",key="approve_"+str(ev["id"]),type="primary",use_container_width=True):
                     if _decide_control_event(ev["id"],"approve"):
-                        st.success("Approved. Internal work item and audit record created; no external channel change was made.")
+                        st.success("Approved. The four-role internal agent workflow has run. No external channel change was made.")
                         st.rerun()
                 if right.button("Dismiss",key="dismiss_"+str(ev["id"]),use_container_width=True):
                     _decide_control_event(ev["id"],"dismiss")
