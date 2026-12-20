@@ -6,7 +6,7 @@ from fastapi.responses import HTMLResponse, FileResponse
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
-import control_loop as irissa
+import control_loop as irissa\nimport evolution_engine as evolution
 
 ROOT=Path(os.getenv("DATA_DIR","./data")).resolve(); ROOT.mkdir(parents=True,exist_ok=True)
 DB=ROOT/"engine.sqlite3"; MEDIA=ROOT/"media"; MEDIA.mkdir(exist_ok=True)
@@ -134,3 +134,24 @@ def get_irissa_events(status:str|None=None,limit:int=100,authorization:str|None=
     return {'events':irissa.list_events(status=status,limit=limit),
             'metrics_supported':list(irissa.METRICS),
             'automation_status':'policy core connected; analytics scheduler and generation adapter not configured'}
+
+
+@app.get('/evolution', response_class=HTMLResponse)
+def evolution_map():
+    page = Path(__file__).with_name('evolution_map.html')
+    if not page.exists():
+        raise HTTPException(404, 'Evolution map UI is not installed')
+    return HTMLResponse(page.read_text(encoding='utf-8'))
+
+@app.post('/api/irissa/evolution/evaluate')
+def evaluate_irissa_evolution(payload:dict, authorization:str|None=Header(default=None)):
+    auth(authorization)
+    records = payload.get('records')
+    if not isinstance(records, list):
+        raise HTTPException(400, 'records must be an array')
+    if len(records) > 10000:
+        raise HTTPException(413, 'Dataset exceeds 10,000 content records')
+    try:
+        return evolution.evaluate(records)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(400, str(exc))
