@@ -805,22 +805,74 @@ def _ensure_agent_run(event_id):
     conn.close()
     return run_id
 
+def _agent_evidence_pack(event, role):
+    """Build a traceable, rule-specific agent output from observed event evidence."""
+    rule = event["rule_id"]
+    common = {"event_id":event["id"],"rule_id":rule,"severity":event["severity"],
+              "observed_evidence":event["evidence"],"provenance":"IRISSA event record / public-counter sample",
+              "limitations":["Public counters are not YouTube Studio reach or traffic attribution.",
+                             "Monitored catalogue is a sample, not necessarily the full channel."]}
+    if role == "Observer":
+        common["finding"] = "Event evidence captured without imputing missing values."
+        common["data_quality"] = "Observed event payload; source limitations retained."
+    elif role == "Diagnostician":
+        diagnoses = {
+            "LIVE-REACH-DECLINE":"Potential reduction in monitored sample velocity. Check whether the decline is broad-based or dominated by one video before attributing a cause.",
+            "LIVE-BREAKOUT":"Potential breakout in the monitored sample. Validate the individual video, publication age and source mix in YouTube Studio.",
+            "LIVE-PILLAR-CONCENTRATION":"Observed gains are concentrated in the mapped sample. Confirm pillar labels and catalogue coverage before changing portfolio allocation.",
+            "LIVE-FSRI-DROP":"A live structural proxy has deteriorated. This is not a verified five-dimension F-SRI decline.",
+            "LIVE-TELEMETRY-HEALTH":"Telemetry availability issue. Separate API quota/permission failures from invalid IDs, network errors and inaccessible videos."}
+        common["diagnostic_hypothesis"] = diagnoses.get(rule,"Insufficient rule-specific evidence; manual investigation required.")
+        common["confidence"] = "low-to-moderate until corroborated with authorized Studio analytics"
+    elif role == "Strategist":
+        options = {
+            "LIVE-REACH-DECLINE":[
+                {"experiment":"Compare last 7 days against prior 7 days by video and format","impact":"medium","confidence":"medium","risk":"low","success_metric":"Monitored views/minute and Studio views trend"},
+                {"experiment":"Prepare two follow-up concepts from currently resilient pillars","impact":"medium","confidence":"low","risk":"low","success_metric":"Subscriber conversion and 7-day views per published video"}],
+            "LIVE-BREAKOUT":[
+                {"experiment":"Draft one related follow-up concept for owner review","impact":"medium","confidence":"medium","risk":"low","success_metric":"7-day views and subscribers gained"},
+                {"experiment":"Compare breakout video traffic-source mix in Studio","impact":"high","confidence":"medium","risk":"low","success_metric":"Source mix and engaged views"}],
+            "LIVE-PILLAR-CONCENTRATION":[
+                {"experiment":"Test one underrepresented pillar with a comparable format","impact":"medium","confidence":"low","risk":"low","success_metric":"Pillar share of 7-day views and subscriber conversion"}],
+            "LIVE-FSRI-DROP":[
+                {"experiment":"Reconcile live proxy components with full catalogue and Studio exports","impact":"high","confidence":"high","risk":"low","success_metric":"Evidence completeness across all five F-SRI dimensions"}],
+            "LIVE-TELEMETRY-HEALTH":[
+                {"experiment":"Check API quota, credential permissions, endpoint and video IDs","impact":"high","confidence":"high","risk":"low","success_metric":"Three consecutive successful polls"}]}
+        common["ranked_recommendations"] = options.get(rule,[{"experiment":"Collect missing evidence and review manually","impact":"unknown","confidence":"low","risk":"low","success_metric":"Evidence completeness"}])
+        common["execution_boundary"] = "Recommendations only; no content is published and no channel configuration is changed."
+    else:
+        criteria = {
+            "LIVE-REACH-DECLINE":"Compare post-intervention 24h/72h velocity with the pre-action baseline; do not claim recovery from one poll.",
+            "LIVE-BREAKOUT":"Review the follow-up only after owner approval; compare 7-day views and subscriber conversion.",
+            "LIVE-PILLAR-CONCENTRATION":"Reassess pillar concentration after a comparable observation window and verify catalogue mapping.",
+            "LIVE-FSRI-DROP":"Require adequate data for all five dimensions before calling the full F-SRI recovered.",
+            "LIVE-TELEMETRY-HEALTH":"Require three consecutive successful polls before resolving the telemetry incident."}
+        common["verification_plan"] = criteria.get(rule,"Define a baseline and measurable post-action observation window.")
+        common["verification_status"] = "pending_new_observations"
+    return common
+
 def _execute_agent_run(event_id):
-    """Execute only approved internal work items; this function has no external side effects."""
+    """Run supervised evidence, diagnosis, strategy and verification agents; no external side effects."""
     conn = _control_db()
     run = conn.execute("SELECT * FROM agent_runs WHERE event_id=?", (event_id,)).fetchone()
-    if not run or run["status"] != "awaiting_approval":
+    event = conn.execute("SELECT * FROM control_events WHERE id=?", (event_id,)).fetchone()
+    if not run or not event or run["status"] != "awaiting_approval":
         conn.close()
         return False
     now = datetime.now(timezone.utc).isoformat()
     tasks = conn.execute("SELECT * FROM agent_tasks WHERE run_id=? ORDER BY id", (run["id"],)).fetchall()
+    outputs = {}
     for task in tasks:
-        result = "Internal work item recorded. No external system or YouTube channel was changed."
+        output = _agent_evidence_pack(event,task["agent_role"])
+        outputs[task["agent_role"]] = output
         conn.execute("UPDATE agent_tasks SET status='completed',result=?,completed_at=? WHERE id=?",
-            (result,now,task["id"]))
-        _audit(conn,event_id,task["agent_role"],"task_completed",task["task"]+" | "+result)
+            (json.dumps(output),now,task["id"]))
+        _audit(conn,event_id,task["agent_role"],"agent_output_created",json.dumps(output))
+    outcome = {"agents_completed":list(outputs.keys()),"recommendations":outputs.get("Strategist",{}).get("ranked_recommendations",[]),
+               "verification":outputs.get("Verifier",{}).get("verification_plan"),
+               "external_actions":"none"}
     conn.execute("UPDATE agent_runs SET status='completed',approved_at=?,completed_at=?,outcome=? WHERE id=?",
-        (now,now,"Four-role internal workflow completed; owner review required before external action.",run["id"]))
+        (now,now,json.dumps(outcome),run["id"]))
     conn.commit()
     conn.close()
     return True
@@ -939,11 +991,11 @@ def _control_room_panel():
                 conn.close()
                 st.markdown("**Agent plan** · Observer → Diagnostician → Strategist → Verifier")
                 st.dataframe(pd.DataFrame([dict(x) for x in agent_tasks]),use_container_width=True,hide_index=True)
-                st.caption("Approval executes internal work items only. Publishing, playlist edits and external actions require separate approval.")
+                st.caption("Approval runs evidence, diagnosis, ranked recommendations and verification planning. This version uses deterministic specialist agents; no external LLM is called.")
                 left,right = st.columns(2)
                 if left.button("Approve internal action",key="approve_"+str(ev["id"]),type="primary",use_container_width=True):
                     if _decide_control_event(ev["id"],"approve"):
-                        st.success("Approved. The four-role internal agent workflow has run. No external channel change was made.")
+                        st.success("Approved. The four specialist agents completed their evidence, diagnosis, recommendation and verification outputs. No external channel change was made.")
                         st.rerun()
                 if right.button("Dismiss",key="dismiss_"+str(ev["id"]),use_container_width=True):
                     _decide_control_event(ev["id"],"dismiss")
@@ -951,6 +1003,25 @@ def _control_room_panel():
                     st.rerun()
     else:
         st.info("No actions awaiting approval.")
+    conn = _control_db()
+    completed_runs = conn.execute("SELECT r.*,e.title,e.rule_id FROM agent_runs r JOIN control_events e ON e.id=r.event_id ORDER BY r.id DESC LIMIT 20").fetchall()
+    conn.close()
+    with st.expander("Agent workbench · completed runs", expanded=False):
+        if completed_runs:
+            for run in completed_runs:
+                st.markdown("**Run #"+str(run["id"])+" · "+run["title"]+"**")
+                st.caption(run["rule_id"]+" · "+run["status"]+" · "+str(run["completed_at"] or "not completed"))
+                conn = _control_db()
+                tasks = conn.execute("SELECT agent_role,result FROM agent_tasks WHERE run_id=? ORDER BY id",(run["id"],)).fetchall()
+                conn.close()
+                for task in tasks:
+                    with st.expander(task["agent_role"]+" agent output",expanded=False):
+                        try:
+                            st.json(json.loads(task["result"] or "{}"))
+                        except Exception:
+                            st.write(task["result"])
+        else:
+            st.info("No completed agent workflows yet.")
     with st.expander("Event history and audit ledger", expanded=False):
         if recent:
             event_df = pd.DataFrame([{"Event":x["id"],"Rule":x["rule_id"],"Severity":x["severity"],"Status":x["status"],
