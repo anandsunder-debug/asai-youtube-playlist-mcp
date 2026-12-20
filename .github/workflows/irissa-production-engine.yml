@@ -1,0 +1,38 @@
+name: IRISSA production engine checks
+on:
+  pull_request:
+    paths:
+      - 'production-engine/**'
+      - '.github/workflows/irissa-production-engine.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'production-engine/**'
+      - '.github/workflows/irissa-production-engine.yml'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: production-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q app.py control_loop.py
+      - name: Smoke test policy core
+        run: |
+          python - <<'PY'
+          import tempfile
+          from pathlib import Path
+          import os
+          os.environ['DATA_DIR'] = tempfile.mkdtemp()
+          import control_loop
+          result = control_loop.ingest_snapshot('test-channel', 'test-video', {'engaged_views': 100})
+          assert result['stored'] is True
+          assert result['metrics']['engaged_views'] == 100.0
+          assert control_loop.list_events() == []
+          print('IRISSA telemetry policy core smoke test passed')
+          PY
