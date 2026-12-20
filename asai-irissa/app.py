@@ -133,7 +133,7 @@ k3.metric("Net subscribers", "+154",help="90-day baseline report: +179 gained, 2
 k4.metric("Shorts-feed share",f"{shorts_share:.1%}")
 k5.metric("Top-3 video share", "50.6%",help="Measured in the 90-day top-video report; sample concentration indicator")
 
-tab0,tab1,tab2,tab3,tab4=st.tabs(["Control room","Network topology","Resilience analytics","Stress laboratory","Data & methodology"])
+tab0,tab1,tab2,tab3,tab4,tab5=st.tabs(["Control room","Network topology","Resilience analytics","Stress laboratory","Data & methodology","FEM content universe"])
 
 with tab0:
     st.subheader("Agentic analytics · authenticated YouTube Studio")
@@ -214,6 +214,101 @@ with tab0:
     st.caption("For live public-counter polling, use the Live YouTube pulse panel below. It is a separate proxy and does not replace the YouTube Studio F-SRI.")
     st.markdown("#### Navigation")
     st.write("Use Network topology for graph structure, Resilience analytics for time-series indicators, Stress laboratory for scenario tests, and Data & methodology for provenance and limitations.")
+
+with tab5:
+    st.subheader("ASAI content universe · finite-element model")
+    st.caption("Each video is a content element; editorial relationships form the mesh. The four golden signals are mapped to content observability. Missing signals are explicitly withheld rather than fabricated.")
+    # Build a graph mesh from the available video-to-pillar mapping.
+    mesh=nx.Graph()
+    mesh.add_node("ASAI UNIVERSE",kind="hub",pillar="All")
+    for pillar in PILLARS:
+        mesh.add_node(pillar,kind="pillar",pillar=pillar)
+        mesh.add_edge("ASAI UNIVERSE",pillar,relation="portfolio")
+    for _,vr in videos.iterrows():
+        vid=str(vr.video_id)
+        pillar=str(vr.pillar)
+        mesh.add_node(vid,kind="video",pillar=pillar,title=str(vr.title))
+        mesh.add_edge(pillar,vid,relation="content element")
+    # Connect videos in the same pillar as neighboring elements, without inventing cross-pillar traffic.
+    for pillar in PILLARS:
+        members=[str(vr.video_id) for _,vr in videos[videos.pillar.astype(str)==pillar].iterrows()]
+        for j in range(len(members)-1):
+            mesh.add_edge(members[j],members[j+1],relation="same-pillar adjacency")
+    pos=nx.spring_layout(mesh,seed=41,k=0.9,iterations=120)
+    ex=[];ey=[]
+    for u,v in mesh.edges:
+        ex += [pos[u][0],pos[v][0],None]; ey += [pos[u][1],pos[v][1],None]
+    mesh_edges=go.Scatter(x=ex,y=ey,mode="lines",line=dict(color="rgba(148,163,184,.5)",width=1.3),hoverinfo="none",name="Mesh connectivity")
+    view_map={str(vr.video_id):float(vr.views) for _,vr in videos.iterrows()}
+    max_view=max(view_map.values()) if view_map else 1
+    xs=[];ys=[];texts=[];sizes=[];colors=[];symbols=[]
+    for node in mesh.nodes:
+        kind=mesh.nodes[node]["kind"]
+        xs.append(pos[node][0]);ys.append(pos[node][1])
+        if kind=="hub":
+            texts.append("ASAI CONTENT UNIVERSE");sizes.append(34);colors.append("#E0A72E");symbols.append("diamond")
+        elif kind=="pillar":
+            texts.append(node);sizes.append(19);colors.append("#3977C9");symbols.append("square")
+        else:
+            value=view_map.get(node,0)
+            texts.append(mesh.nodes[node].get("title",node)[:30])
+            sizes.append(10+18*np.sqrt(value/max_view))
+            colors.append(value);symbols.append("circle")
+    mesh_nodes=go.Scatter(x=xs,y=ys,mode="markers+text",text=texts,textposition="top center",
+        textfont=dict(size=9,color="#243247"),hovertext=[
+            ("ASAI Universe" if mesh.nodes[n]["kind"]=="hub" else
+             f"Pillar: {n}" if mesh.nodes[n]["kind"]=="pillar" else
+             f"{mesh.nodes[n].get('title',n)}<br>Pillar: {mesh.nodes[n]['pillar']}<br>90d views: {view_map.get(n,0):,.0f}")
+            for n in mesh.nodes],hoverinfo="text",
+        marker=dict(size=sizes,color=colors,colorscale="Viridis",showscale=True,
+                    colorbar=dict(title="Video views",thickness=12),symbol=symbols,line=dict(width=1,color="white")))
+    mesh_fig=go.Figure([mesh_edges,mesh_nodes])
+    mesh_fig.update_layout(height=650,margin=dict(l=10,r=10,t=20,b=10),paper_bgcolor="white",plot_bgcolor="white",
+        font=dict(color="#243247"),showlegend=False,xaxis=dict(visible=False),yaxis=dict(visible=False))
+    st.plotly_chart(mesh_fig,use_container_width=True,config={"responsive":True},key="asai_fem_universe")
+    st.caption("Mesh edges encode editorial membership and same-pillar adjacency only. They do not claim causal influence or actual viewer transitions.")
+    st.markdown("### Four golden signals")
+    total_views=float(pd.to_numeric(videos["views"],errors="coerce").fillna(0).sum()) if not videos.empty else 0
+    total_engaged=float(pd.to_numeric(videos["engaged_views"],errors="coerce").fillna(0).sum()) if "engaged_views" in videos else 0
+    traffic_total=float(pd.to_numeric(traffic["views"],errors="coerce").fillna(0).sum()) if not traffic.empty else 0
+    traffic_share=float(traffic.loc[traffic["source"].astype(str).str.contains("Shorts feed",case=False),"views"].sum()/traffic_total) if traffic_total>0 else np.nan
+    # The baseline supports view volume and engagement counts; no per-video request latency or error events are supplied.
+    avg_duration=None
+    analytics_report=st.session_state.get("irissa_analytics_report",{})
+    if analytics_report.get("connected") and analytics_report.get("daily_rows"):
+        adf=pd.DataFrame(analytics_report["daily_rows"],columns=analytics_report.get("daily_headers",[]))
+        if "averageViewDuration" in adf and "views" in adf:
+            vals=pd.to_numeric(adf["averageViewDuration"],errors="coerce")
+            weights=pd.to_numeric(adf["views"],errors="coerce")
+            if vals.notna().any() and weights.fillna(0).sum()>0:
+                avg_duration=float(np.average(vals.fillna(0),weights=weights.fillna(0)))
+    by_video=pd.to_numeric(videos["views"],errors="coerce").fillna(0)
+    concentration=float((by_video/by_video.sum()).pow(2).sum()) if by_video.sum()>0 else np.nan
+    signals=[
+        {"Signal":"Traffic","Measure":"90-day video views","Value":f"{total_views:,.0f}" if total_views else "Unavailable","Evidence":"Observed video catalogue sample"},
+        {"Signal":"Latency","Measure":"Average view duration","Value":f"{avg_duration:.1f} sec" if avg_duration is not None else "Unavailable","Evidence":"Channel-level Analytics API; not request latency"},
+        {"Signal":"Errors","Measure":"Engagement gap proxy","Value":f"{(1-total_engaged/total_views)*100:.1f}%" if total_views>0 and total_engaged<=total_views else "Unavailable","Evidence":"Proxy only; not YouTube error events"},
+        {"Signal":"Saturation","Measure":"Video-view concentration (HHI)","Value":f"{concentration:.3f}" if not np.isnan(concentration) else "Unavailable","Evidence":"Observed sample concentration; not audience fatigue"},
+    ]
+    sc=st.columns(4)
+    for col,item in zip(sc,signals):
+        col.metric(item["Signal"],item["Value"],help=item["Measure"]+" · "+item["Evidence"])
+    st.dataframe(pd.DataFrame(signals),use_container_width=True,hide_index=True)
+    st.markdown("### Element-level field")
+    field=videos[["video_id","title","pillar","views","engaged_views"]].copy()
+    field["traffic_intensity"]=np.log1p(pd.to_numeric(field["views"],errors="coerce").fillna(0))
+    vmax=field["traffic_intensity"].max()
+    field["normalized_traffic"]=(field["traffic_intensity"]/vmax).round(3) if vmax>0 else 0
+    field["engagement_gap_proxy"]=np.where(pd.to_numeric(field["views"],errors="coerce")>0,
+        1-pd.to_numeric(field["engaged_views"],errors="coerce").fillna(0)/pd.to_numeric(field["views"],errors="coerce").replace(0,np.nan),np.nan)
+    st.dataframe(field[["title","pillar","views","normalized_traffic","engagement_gap_proxy"]],use_container_width=True,hide_index=True)
+    st.info("FEM interpretation: the mesh describes portfolio topology, while the signal field describes observed or explicitly labeled proxy values. A true temporal finite-element solver needs time-series observations per video and validated coupling equations; this view is a structural FEM-inspired model, not a physical simulation.")
+    st.markdown("### Mesh coverage")
+    m1,m2,m3,m4=st.columns(4)
+    m1.metric("Content elements",len(videos))
+    m2.metric("Editorial pillars",videos["pillar"].nunique() if not videos.empty else 0)
+    m3.metric("Mesh connections",mesh.number_of_edges())
+    m4.metric("Unmapped videos",int((videos["pillar"].astype(str).str.strip()=="").sum()) if not videos.empty else 0)
 
 with tab1:
     st.subheader("Interactive content-universe graph")
