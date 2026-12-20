@@ -30,3 +30,22 @@ The refresh token must be authorized by the channel owner with the OAuth scope `
 In the Control room tab, select **Run Analytics Agent · retrieve last 90 days**. The agent reports observed daily views, watch time, subscriber gains/losses and traffic-source distribution. Derived comparisons are labeled as agent findings; missing values are not imputed. The raw report and retrieval result are recorded in the local audit ledger.
 
 This service currently uses local SQLite and session storage. For durable production audit history and multi-user concurrency, attach a persistent Render disk or move the ledger to managed PostgreSQL before relying on it as a compliance record.
+
+
+## IRISSA Evolution Engine
+
+The Control Room includes a bounded self-improvement workbench. It analyzes incident and audit history, proposes policy/workflow improvements when minimum evidence thresholds are met, and validates candidates against safety invariants in shadow mode.
+
+Current capabilities:
+- Learn from event dispositions and audit-operation patterns.
+- Generate versioned evolution proposals with evidence and limitations.
+- Run deterministic sandbox safety checks.
+- Record owner approval for a separate engineering implementation review.
+- Preserve an audit trail of proposal, validation and approval.
+
+Current limitations and safety boundaries:
+- It does not rewrite its own source code, train or deploy a model, change active metric thresholds, or promote a candidate automatically.
+- Event dismissal is not assumed to mean a false positive; correlation is not causation.
+- Safety validation does not establish statistical efficacy or business benefit.
+- Any code or active-policy change must be implemented as a reviewed change set, tested in CI/staging, explicitly approved, deployed with canary/rollback controls, and evaluated against post-deployment outcomes.
+- SQLite remains local to the service filesystem unless persistent storage is configured.
