@@ -7,6 +7,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 import control_loop as irissa
+import evolution_engine as evolution
 
 ROOT=Path(os.getenv("DATA_DIR","./data")).resolve(); ROOT.mkdir(parents=True,exist_ok=True)
 DB=ROOT/"engine.sqlite3"; MEDIA=ROOT/"media"; MEDIA.mkdir(exist_ok=True)
@@ -101,10 +102,10 @@ def approve(jid:str,authorization:str|None=Header(default=None)):
 def publish(jid:str,authorization:str|None=Header(default=None)):
  auth(authorization); c=db(); j=job_or_404(c,jid)
  if j["status"]!="approved" or not j["approved_at"]: raise HTTPException(403,"Per-video approval is required")
- required=["GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN"]
+ required=["YOUTUBE_READONLY_CLIENT_ID","YOUTUBE_READONLY_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN"]
  if any(not os.getenv(k) for k in required): raise HTTPException(503,"YouTube OAuth is not configured")
  scopes=["https://www.googleapis.com/auth/youtube.upload"]
- creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["GOOGLE_CLIENT_ID"],client_secret=os.environ["GOOGLE_CLIENT_SECRET"],scopes=scopes)
+ creds=Credentials(None,refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],token_uri="https://oauth2.googleapis.com/token",client_id=os.environ["YOUTUBE_READONLY_CLIENT_ID"],client_secret=os.environ["YOUTUBE_READONLY_CLIENT_SECRET"],scopes=scopes)
  api=build("youtube","v3",credentials=creds,cache_discovery=False)
  channels=api.channels().list(part="id",mine=True).execute().get("items",[])
  expected=os.getenv("EXPECTED_CHANNEL_ID","UCcVTqiJwpRyEkHDGUTv0hhg")
@@ -134,3 +135,24 @@ def get_irissa_events(status:str|None=None,limit:int=100,authorization:str|None=
     return {'events':irissa.list_events(status=status,limit=limit),
             'metrics_supported':list(irissa.METRICS),
             'automation_status':'policy core connected; analytics scheduler and generation adapter not configured'}
+
+
+@app.get('/evolution', response_class=HTMLResponse)
+def evolution_map():
+    page = Path(__file__).with_name('evolution_map.html')
+    if not page.exists():
+        raise HTTPException(404, 'Evolution map UI is not installed')
+    return HTMLResponse(page.read_text(encoding='utf-8'))
+
+@app.post('/api/irissa/evolution/evaluate')
+def evaluate_irissa_evolution(payload:dict):
+    # Read-only, bounded analysis endpoint; no data is persisted or acted upon.
+    records = payload.get('records')
+    if not isinstance(records, list):
+        raise HTTPException(400, 'records must be an array')
+    if len(records) > 1000:
+        raise HTTPException(413, 'Dataset exceeds 1,000 content records')
+    try:
+        return evolution.evaluate(records)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(400, str(exc))

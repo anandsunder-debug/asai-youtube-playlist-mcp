@@ -21,7 +21,9 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m compileall -q app.py control_loop.py
+      - run: python -m compileall -q app.py control_loop.py evolution_engine.py
+      - name: Test evolution engine
+        run: python -m unittest discover -s tests -v
       - name: Smoke test policy core
         run: |
           python - <<'PY'
