@@ -1,0 +1,24 @@
+name: Gemini pipeline tests
+on:
+  pull_request:
+    paths:
+      - "production-engine/**"
+  push:
+    branches:
+      - "irissa/gemini-script-video-pipeline"
+    paths:
+      - "production-engine/**"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: production-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: python -m py_compile app.py gemini_script_video.py control_loop.py evolution_engine.py
