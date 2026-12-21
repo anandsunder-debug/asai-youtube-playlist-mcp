@@ -20,6 +20,9 @@ def db():
 def auth(value):
  token=os.getenv("ENGINE_ADMIN_TOKEN","")
  if not token or not value or not value.startswith("Bearer ") or value[7:]!=token: raise HTTPException(401,"Unauthorized")
+
+from gemini_script_video import router_factory as gemini_router_factory
+app.include_router(gemini_router_factory(auth, DB, MEDIA))
 def job_or_404(c,jid):
  r=c.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
  if not r: raise HTTPException(404,"Job not found")
