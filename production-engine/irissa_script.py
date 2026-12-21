@@ -54,9 +54,9 @@ def router_factory(admin_auth, db_path):
     @router.get("/script-studio",response_class=HTMLResponse)
     def script_studio():
         return """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>
-<title>IRISSA Script Studio</title><style>body{font:16px system-ui;max-width:760px;margin:18px auto;padding:0 14px;background:#f6f7f9;color:#171717}section{background:white;border:1px solid #ddd;border-radius:12px;padding:14px;margin:12px 0}input,textarea,button{box-sizing:border-box;width:100%;font:inherit;padding:11px;margin:5px 0;border:1px solid #ccc;border-radius:8px}button{background:#171717;color:white;border:0}textarea{min-height:90px}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<title>IRISSA Script Studio</title><style>body{font:16px system-ui;max-width:760px;margin:18px auto;padding:0 14px;background:#f6f7f9;color:#171717}section{background:white;border:1px solid #ddd;border-radius:12px;padding:14px;margin:12px 0}input,textarea,button{box-sizing:border-box;width:100%;font:inherit;padding:11px;margin:5px 0;border:1px solid #ccc;border-radius:8px}button{background:#171717;color:white;border:0}button:disabled{opacity:.5}textarea{min-height:90px}pre{white-space:pre-wrap;overflow-wrap:anywhere}.hint{color:#555;font-size:13px}</style>
 <h2>ASAI · IRISSA Script Studio</h2><p>Compose and save a written 4-scene draft. This stage does not render video or call a paid AI API.</p>
-<section><input id=token type=password placeholder='ENGINE_ADMIN_TOKEN' autocomplete=off>
+<section><label for=token>Engine admin token</label><input id=token type=password placeholder='ENGINE_ADMIN_TOKEN' autocomplete=off>
 <input id=title placeholder='Video title' value='Mallanna Automate Chesindu!'>
 <input id=lead value='Mallanna' placeholder='Lead character'><input id=foil value='Boss' placeholder='Second character'>
 <input id=language value='Telangana Telugu' placeholder='Language'>
@@ -65,8 +65,39 @@ def router_factory(admin_auth, db_path):
 <textarea id=conflict placeholder='Conflict / escalation'></textarea>
 <textarea id=twist placeholder='Unexpected reversal'></textarea>
 <textarea id=punchline placeholder='Final punchline'></textarea>
-<button onclick=generate()>Generate and save script</button></section><section><b>Saved script</b><pre id=out>Complete the brief to generate a draft.</pre><button id=queuebtn disabled onclick=sendToProduction()>Send this script to production queue</button><pre id=queueout></pre></section>
-<script>let currentScriptId=null;const headers=()=>({'Content-Type':'application/json','Authorization':'Bearer '+token.value});async function generate(){let p={title:title.value,lead_character:lead.value,foil_character:foil.value,language:language.value,target_seconds:Number(seconds.value),premise:premise.value,conflict:conflict.value,twist:twist.value,punchline:punchline.value};try{queuebtn.disabled=true;queueout.textContent='';let r=await fetch('/api/irissa/scripts/generate',{method:'POST',headers:headers(),body:JSON.stringify(p)});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));currentScriptId=j.id;queuebtn.disabled=false;out.textContent=j.script_text+'\n\nSTATUS: '+j.status+'\nSCRIPT ID: '+j.id+'\n\n'+JSON.stringify(j.production_notes,null,2);if(navigator.clipboard)await navigator.clipboard.writeText(j.script_text)}catch(e){out.textContent=e.message}}async function sendToProduction(){if(!currentScriptId)return;try{queuebtn.disabled=true;let r=await fetch('/api/irissa/scripts/'+currentScriptId+'/send-to-production',{method:'POST',headers:headers(),body:'{}'});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));queueout.textContent=JSON.stringify(j,null,2)+'\n\nThis queue uses the free CPU text-card renderer (silent; not character animation). Review the final render before approval.'}catch(e){queueout.textContent=e.message;queuebtn.disabled=false}}</script>"""
+<button id=generateBtn type=button>Generate and save script</button><p class=hint id=studioStatus role=status>Enter your engine token and complete the brief.</p></section>
+<section><b>Saved script</b><pre id=out>Complete the brief to generate a draft.</pre><button id=queuebtn type=button disabled>Send this script to production queue</button><pre id=queueout></pre></section>
+<script>
+(function(){
+  const el=(id)=>document.getElementById(id);
+  let currentScriptId=null;
+  const headers=()=>({'Content-Type':'application/json','Authorization':'Bearer '+el('token').value.trim()});
+  const showError=(target,error)=>{el(target).textContent=(error&&error.message)?error.message:String(error);};
+  async function generate(){
+    const p={title:el('title').value,lead_character:el('lead').value,foil_character:el('foil').value,language:el('language').value,target_seconds:Number(el('seconds').value),premise:el('premise').value,conflict:el('conflict').value,twist:el('twist').value,punchline:el('punchline').value};
+    el('queuebtn').disabled=true;el('queueout').textContent='';el('studioStatus').textContent='Generating script…';
+    try{
+      const r=await fetch('/api/irissa/scripts/generate',{method:'POST',headers:headers(),body:JSON.stringify(p)});
+      const j=await r.json();if(!r.ok)throw new Error(j.detail||JSON.stringify(j));
+      currentScriptId=j.id;el('queuebtn').disabled=false;
+      el('out').textContent=j.script_text+'\\n\\nSTATUS: '+j.status+'\\nSCRIPT ID: '+j.id+'\\n\\n'+JSON.stringify(j.production_notes,null,2);
+      el('studioStatus').textContent='Script saved successfully.';
+      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(j.script_text).catch(()=>{});}
+    }catch(e){showError('out',e);el('studioStatus').textContent='Could not generate script. Check token and required fields.';}
+  }
+  async function sendToProduction(){
+    if(!currentScriptId){el('queueout').textContent='Generate and save a script first.';return;}
+    el('queuebtn').disabled=true;el('queueout').textContent='Submitting to production queue…';
+    try{
+      const r=await fetch('/api/irissa/scripts/'+encodeURIComponent(currentScriptId)+'/send-to-production',{method:'POST',headers:headers(),body:'{}'});
+      const j=await r.json();if(!r.ok)throw new Error(j.detail||JSON.stringify(j));
+      el('queueout').textContent=JSON.stringify(j,null,2)+'\\n\\nCurrent renderer: silent CPU text cards, not character animation. Human review is required.';
+    }catch(e){showError('queueout',e);el('queuebtn').disabled=false;}
+  }
+  el('generateBtn').addEventListener('click',generate);
+  el('queuebtn').addEventListener('click',sendToProduction);
+})();
+</script>"""
     @router.post("/api/irissa/scripts/generate")
     def generate(payload:dict,authorization:str|None=Header(default=None)):
         admin_auth(authorization); result=compose(payload); sid=str(uuid.uuid4())
