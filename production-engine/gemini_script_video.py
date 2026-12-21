@@ -108,7 +108,7 @@ def router_factory(auth_fn, db_path, media_dir):
     @router.get("/api/gemini/jobs/{j}")
     def status(j:str,authorization:str|None=Header(default=None)):
         auth(authorization); c=db(); r=job(c,j); ss=c.execute("SELECT scene,status,interaction_id,error FROM gemini_scenes WHERE job_id=? ORDER BY scene",(j,)).fetchall(); c.close()
-        return {"id":j,"status":r["status"],"scenes":[dict(x) for x in ss],"note":"Generation operations are submitted; polling/download/assembly QA remains a follow-on integration."}
+        return {"id":j,"status":r["status"],"scenes":[dict(x) for x in ss],"assembled":r["status"]=="assembled","preview_url":f"/api/gemini/jobs/{j}/preview" if r["status"]=="assembled" else None}
     @router.post("/api/gemini/jobs/{j}/poll")
     def poll(j:str,authorization:str|None=Header(default=None)):
         auth(authorization); project=os.getenv("GEMINI_VERTEX_PROJECT_ID")
