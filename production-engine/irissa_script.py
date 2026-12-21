@@ -66,7 +66,7 @@ def router_factory(admin_auth, db_path):
 <textarea id=twist placeholder='Unexpected reversal'></textarea>
 <textarea id=punchline placeholder='Final punchline'></textarea>
 <button onclick=generate()>Generate and save script</button></section><section><b>Saved script</b><pre id=out>Complete the brief to generate a draft.</pre><button id=queuebtn disabled onclick=sendToProduction()>Send this script to production queue</button><pre id=queueout></pre></section>
-<script>let currentScriptId=null;const headers=()=>({'Content-Type':'application/json','Authorization':'Bearer '+token.value});async function generate(){let p={title:title.value,lead_character:lead.value,foil_character:foil.value,language:language.value,target_seconds:Number(seconds.value),premise:premise.value,conflict:conflict.value,twist:twist.value,punchline:punchline.value};try{queuebtn.disabled=true;queueout.textContent='';let r=await fetch('/api/irissa/scripts/generate',{method:'POST',headers:headers(),body:JSON.stringify(p)});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));currentScriptId=j.id;queuebtn.disabled=false;out.textContent=j.script_text+'\\n\\nSTATUS: '+j.status+'\\nSCRIPT ID: '+j.id+'\\n\\n'+JSON.stringify(j.production_notes,null,2);if(navigator.clipboard)await navigator.clipboard.writeText(j.script_text)}catch(e){out.textContent=e.message}}async function sendToProduction(){if(!currentScriptId)return;try{queuebtn.disabled=true;let r=await fetch('/api/irissa/scripts/'+currentScriptId+'/send-to-production',{method:'POST',headers:headers(),body:'{}'});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));queueout.textContent=JSON.stringify(j,null,2)+'\\n\\nThis queue uses the free CPU text-card renderer (silent; not character animation). Review the final render before approval.'}catch(e){queueout.textContent=e.message;queuebtn.disabled=false}}</script>"""
+<script>let currentScriptId=null;const headers=()=>({'Content-Type':'application/json','Authorization':'Bearer '+token.value});async function generate(){let p={title:title.value,lead_character:lead.value,foil_character:foil.value,language:language.value,target_seconds:Number(seconds.value),premise:premise.value,conflict:conflict.value,twist:twist.value,punchline:punchline.value};try{queuebtn.disabled=true;queueout.textContent='';let r=await fetch('/api/irissa/scripts/generate',{method:'POST',headers:headers(),body:JSON.stringify(p)});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));currentScriptId=j.id;queuebtn.disabled=false;out.textContent=j.script_text+'\n\nSTATUS: '+j.status+'\nSCRIPT ID: '+j.id+'\n\n'+JSON.stringify(j.production_notes,null,2);if(navigator.clipboard)await navigator.clipboard.writeText(j.script_text)}catch(e){out.textContent=e.message}}async function sendToProduction(){if(!currentScriptId)return;try{queuebtn.disabled=true;let r=await fetch('/api/irissa/scripts/'+currentScriptId+'/send-to-production',{method:'POST',headers:headers(),body:'{}'});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));queueout.textContent=JSON.stringify(j,null,2)+'\n\nThis queue uses the free CPU text-card renderer (silent; not character animation). Review the final render before approval.'}catch(e){queueout.textContent=e.message;queuebtn.disabled=false}}</script>"""
     @router.post("/api/irissa/scripts/generate")
     def generate(payload:dict,authorization:str|None=Header(default=None)):
         admin_auth(authorization); result=compose(payload); sid=str(uuid.uuid4())
@@ -120,23 +120,23 @@ def router_factory(admin_auth, db_path):
             if not isinstance(dialogue_items,list):
                 c.close()
                 raise HTTPException(409,"Scene dialogue must be a list")
-            dialogue="\\n".join(
+            dialogue="\n".join(
                 f"{str(item.get('character','')).strip()}: {str(item.get('line','')).strip()}"
                 for item in dialogue_items
                 if isinstance(item,dict) and str(item.get("line","")).strip()
             )
             # The CPU renderer displays this text directly; keep it concise and scene-specific.
-            prompt="\\n".join(part for part in (
+            prompt="\n".join(part for part in (
                 f"SCENE {index}: {str(scene.get('name','Scene')).strip()}",
                 f"VISUAL: {str(scene.get('visual','')).strip()}",
-                f"DIALOGUE:\\n{dialogue}" if dialogue else ""
+                f"DIALOGUE:\n{dialogue}" if dialogue else ""
             ) if part)
             if len(prompt)>1200:
                 c.close()
                 raise HTTPException(409,f"Scene {index} exceeds the 1,200-character renderer limit")
             normalized.append((index,prompt))
             lines.append(prompt)
-        script_text="\\n\\n".join(lines)
+        script_text="\n\n".join(lines)
         first_dialogue=scenes[0].get("dialogue",[])
         lead_name=first_dialogue[0].get("character","Mallanna") if first_dialogue and isinstance(first_dialogue[0],dict) else "Mallanna"
         character_bible=f"Lead: {lead_name}; maintain consistent characters and wardrobe."
