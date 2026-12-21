@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - "production-engine/free_worker.py"
+      - "production-engine/irissa_script.py"
+      - "production-engine/tests/test_irissa_script.py"
       - "production-engine/free_cpu_worker.py"
       - "production-engine/tests/**"
       - ".github/workflows/irissa-free-worker-test.yml"
