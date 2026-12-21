@@ -96,6 +96,44 @@ def unified_control_room():
 const H=()=>({'Authorization':'Bearer '+token.value});
 async function refresh(){try{let r=await fetch('/api/control-room/summary',{headers:H()}),j=await r.json();if(!r.ok)throw Error(j.detail||'Request failed');analytics.textContent=j.analytics.last_snapshot?('Snapshot captured '+j.analytics.captured_at+' · '+JSON.stringify(j.analytics.last_snapshot)): 'No imported snapshot yet. Metricool is connected in ChatGPT, not directly synced to Render.';queue.textContent=JSON.stringify({policy:j.policy,production_jobs:j.pipeline.production_jobs,gemini_jobs:j.pipeline.gemini_jobs,recent_audit:j.pipeline.recent_audit,irissa_events:j.pipeline.irissa_events},null,2);state.textContent='Control room connected · Analytics sync: '+j.analytics.runtime_sync}catch(e){state.textContent=e.message}}
 </script>"""
+@app.get("/control-room",response_class=HTMLResponse)
+def control_room():
+ return """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>ASAI IRISSA Control Room</title>
+<style>
+:root{color-scheme:light}body{font:15px system-ui;max-width:900px;margin:18px auto;padding:0 14px;background:#f5f6f8;color:#161616}
+header,.panel{background:white;border:1px solid #ddd;border-radius:14px;padding:16px;margin:12px 0}
+h1{margin:0 0 4px}.muted{color:#666;font-size:13px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.kpi{background:#f4f6fa;border-radius:10px;padding:12px}.kpi b{font-size:23px;display:block}
+input,textarea,button,select{box-sizing:border-box;width:100%;font:inherit;padding:11px;margin:5px 0;border:1px solid #ccc;border-radius:8px}
+button{background:#171717;color:white;border:0;font-weight:600}.secondary{background:#e9edf3;color:#171717}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f6f8;padding:10px;border-radius:8px;max-height:280px;overflow:auto}
+.stage{display:flex;flex-wrap:wrap;gap:6px}.pill{padding:6px 9px;border-radius:20px;background:#edf0f4;font-size:12px}
+@media(min-width:650px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+</style>
+<header><h1>ASAI · IRISSA Control Room</h1><div class=muted>Analytics → editorial → production → QA → approval → YouTube</div><p class=stage><span class=pill>Free Gemini mode</span><span class=pill>Human release approval</span><span class=pill>Asia/Kolkata</span></p></header>
+<section class=panel><h3>Secure access</h3><input id=token type=password autocomplete=off placeholder='ENGINE_ADMIN_TOKEN'><p class=muted>Token is held in this page session only. Do not share it.</p></section>
+<section class=panel><h3>1 · Channel analytics</h3><div class=grid><div class=kpi>Views (period)<b id=views>—</b></div><div class=kpi>Subscribers<b id=subs>—</b></div><div class=kpi>Published videos<b id=videos>—</b></div><div class=kpi>Net subscribers<b id=net>—</b></div></div><p class=muted id=analytics-note>Analytics connector is external; enter a verified Metricool snapshot to attach it to this editorial cycle.</p><textarea id=metrics placeholder='Paste JSON analytics snapshot here (views, subscribers, videos, gained, lost, topVideos...)'></textarea><button onclick=applyMetrics()>Apply verified analytics snapshot</button><pre id=metricout></pre></section>
+<section class=panel><h3>2 · Editorial workbench</h3><input id=title placeholder='Video title'><input id=language value='Telugu' placeholder='Language'><input id=duration type=number value=30 min=6 max=180><textarea id=character placeholder='Character bible: Mallanna appearance, wardrobe, voice, setting'></textarea><textarea id=script placeholder='One scene/dialogue per line. Build the next script from the analytics insights.'></textarea><button onclick=createGemini()>Create production job and scene prompts</button><pre id=jobout></pre><button class=secondary onclick=loadPrompts()>Load/copy Gemini scene prompts</button><pre id=prompts></pre></section>
+<section class=panel><h3>3 · Production and QA</h3><p class=muted>Generate manually in Gemini only if free video generation is available. Never buy credits from this workflow.</p><input id=scene type=number min=1 max=12 value=1><input id=file type=file accept=video/mp4><button onclick=uploadClip()>Upload MP4 scene</button><button class=secondary onclick=checkJob()>Check production status</button><button onclick=assemble()>Assemble and run technical QA</button><button class=secondary onclick=preview()>Open final preview</button><pre id=qa></pre></section>
+<section class=panel><h3>4 · Release approval and YouTube</h3><p class=muted>Approve only after watching the preview. Existing engine uploads privately first; public release is a separate YouTube Studio step.</p><button onclick=approve()>Approve final video</button><button onclick=publish()>Upload approved video to YouTube (private)</button><pre id=release></pre></section>
+<section class=panel><h3>5 · Feedback loop</h3><button class=secondary onclick=events()>Refresh IRISSA events</button><pre id=eventout></pre><p class=muted>After publication, refresh analytics and compare the new video against the channel baseline. The current Metricool connector is not callable directly from this Render page; no fabricated live sync is shown.</p></section>
+<script>
+let jobId=null;const el=id=>document.getElementById(id);const H=()=>({'Authorization':'Bearer '+el('token').value});
+async function api(url,opt={}){let r=await fetch(url,{...opt,headers:{...H(),...(opt.headers||{})}});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));return j}
+function show(id,x){el(id).textContent=JSON.stringify(x,null,2)}
+function err(id,e){el(id).textContent=e.message||String(e)}
+function applyMetrics(){try{let m=JSON.parse(el('metrics').value);el('views').textContent=m.views??'—';el('subs').textContent=m.subscribers??'—';el('videos').textContent=m.videos??'—';el('net').textContent=m.gained==null||m.lost==null?'—':m.gained-m.lost;show('metricout',{status:'snapshot loaded locally',metrics:m,warning:'This is not an automatic Metricool sync. Verify source and date range before using it.'})}catch(e){err('metricout',e)}}
+async function createGemini(){try{let x=await api('/api/gemini/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:el('title').value,language:el('language').value,target_seconds:Number(el('duration').value),character_bible:el('character').value,script:el('script').value})});jobId=x.id;show('jobout',x)}catch(e){err('jobout',e)}}
+async function loadPrompts(){try{if(!jobId)throw Error('Create a job first');let x=await api('/api/gemini/jobs/'+jobId+'/prompt-pack');let t=x.scenes.map(s=>'SCENE '+s.scene+' ('+s.duration_seconds+' sec)\n'+s.prompt+'\nDIALOGUE: '+s.dialogue).join('\n\n---\n\n');el('prompts').textContent=t;if(navigator.clipboard)await navigator.clipboard.writeText(t)}catch(e){err('prompts',e)}}
+async function uploadClip(){try{if(!jobId)throw Error('Create a job first');let d=new FormData();d.append('scene',el('scene').value);d.append('file',el('file').files[0]);show('qa',await api('/api/gemini/jobs/'+jobId+'/manual-upload',{method:'POST',body:d}))}catch(e){err('qa',e)}}
+async function checkJob(){try{show('qa',await api('/api/gemini/jobs/'+jobId))}catch(e){err('qa',e)}}
+async function assemble(){try{show('qa',await api('/api/gemini/jobs/'+jobId+'/assemble',{method:'POST'}))}catch(e){err('qa',e)}}
+function preview(){if(jobId)window.open('/api/gemini/jobs/'+jobId+'/preview','_blank')}
+async function approve(){try{show('release',await api('/api/gemini/jobs/'+jobId+'/approve',{method:'POST'}))}catch(e){err('release',e)}}
+async function publish(){if(!confirm('Upload the individually approved video to ASAI as PRIVATE?'))return;try{show('release',await api('/api/gemini/jobs/'+jobId+'/publish',{method:'POST'}))}catch(e){err('release',e)}}
+async function events(){try{show('eventout',await api('/api/irissa/events'))}catch(e){err('eventout',e)}}
+</script>"""
+
 @app.get("/health")
 def health(): return {"status":"ok","engine":"ASAI-IRISSA Production Engine","version":"0.1.0"}
 @app.get("/",response_class=HTMLResponse)
