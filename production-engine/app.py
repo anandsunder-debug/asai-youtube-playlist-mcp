@@ -25,6 +25,8 @@ from gemini_script_video import router_factory as gemini_router_factory
 app.include_router(gemini_router_factory(auth, DB, MEDIA))
 from free_worker import router_factory as free_worker_router_factory
 app.include_router(free_worker_router_factory(auth, DB, MEDIA))
+from automated_pipeline import router_factory as automated_pipeline_router_factory
+app.include_router(automated_pipeline_router_factory(auth, DB, MEDIA))
 def job_or_404(c,jid):
  r=c.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
  if not r: raise HTTPException(404,"Job not found")
