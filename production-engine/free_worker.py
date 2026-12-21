@@ -1,0 +1,146 @@
+"""Free-only worker gateway.
+
+This gateway never calls hosted paid generation APIs. A self-hosted worker with
+its own open-source model can poll for tasks and return rendered MP4 scenes.
+"""
+import json, os, sqlite3, uuid, shutil, subprocess
+from pathlib import Path
+from datetime import datetime, timezone
+from fastapi import APIRouter, Header, HTTPException, UploadFile, File, Form
+
+def router_factory(admin_auth, db_path, media_dir):
+    router = APIRouter()
+    worker_token = os.getenv("FREE_WORKER_TOKEN", "")
+
+    def connect():
+        c = sqlite3.connect(db_path)
+        c.row_factory = sqlite3.Row
+        c.execute("""CREATE TABLE IF NOT EXISTS free_worker_tasks (
+            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, scene INTEGER NOT NULL,
+            prompt TEXT NOT NULL, status TEXT NOT NULL, worker_id TEXT,
+            output_path TEXT, error TEXT, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL, UNIQUE(job_id, scene))""")
+        c.commit()
+        return c
+
+    def worker_auth(value):
+        if not worker_token or not value or not value.startswith("Bearer ") or value[7:] != worker_token:
+            raise HTTPException(401, "Free worker authentication failed")
+
+    @router.get("/api/free-worker/capability")
+    def capability():
+        return {
+            "mode": "self_hosted_open_source_only",
+            "paid_generation_enabled": False,
+            "worker_configured": bool(worker_token),
+            "worker_runtime": "external GPU worker required",
+            "queue": "available" if worker_token else "disabled_until_FREE_WORKER_TOKEN_is_configured",
+            "note": "No video is generated on the Render web service."
+        }
+
+    @router.post("/api/free-worker/tasks")
+    def enqueue(payload: dict, authorization: str | None = Header(default=None)):
+        admin_auth(authorization)
+        job_id = str(payload.get("job_id") or "").strip()
+        scenes = payload.get("scenes")
+        if not job_id or not isinstance(scenes, list) or not scenes or len(scenes) > 12:
+            raise HTTPException(400, "job_id and 1–12 scenes are required")
+        c = connect()
+        created = []
+        stamp = datetime.now(timezone.utc).isoformat()
+        for scene in scenes:
+            number = scene.get("scene") if isinstance(scene, dict) else None
+            prompt = scene.get("prompt") if isinstance(scene, dict) else None
+            if not isinstance(number, int) or number < 1 or number > 12 or not isinstance(prompt, str) or not prompt.strip():
+                c.close()
+                raise HTTPException(400, "Each scene needs an integer scene number and non-empty prompt")
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{job_id}:{number}:{prompt}"))
+            c.execute("""INSERT OR IGNORE INTO free_worker_tasks
+                (id,job_id,scene,prompt,status,worker_id,output_path,error,created_at,updated_at)
+                VALUES(?,?,?,?, 'queued',NULL,NULL,NULL,?,?)""",
+                (task_id, job_id, number, prompt.strip(), stamp, stamp))
+            created.append(task_id)
+        c.commit()
+        queued = c.execute("SELECT COUNT(*) FROM free_worker_tasks WHERE job_id=? AND status!='completed'", (job_id,)).fetchone()[0]
+        c.close()
+        return {"job_id": job_id, "tasks": created, "pending": queued, "mode": "self_hosted_open_source_only"}
+
+    @router.post("/api/free-worker/claim")
+    def claim(payload: dict, authorization: str | None = Header(default=None)):
+        worker_auth(authorization)
+        worker_id = str(payload.get("worker_id") or "local-worker")[:100]
+        c = connect()
+        row = c.execute("SELECT * FROM free_worker_tasks WHERE status='queued' ORDER BY created_at,scene LIMIT 1").fetchone()
+        if not row:
+            c.close()
+            return {"task": None, "queue_empty": True}
+        stamp = datetime.now(timezone.utc).isoformat()
+        changed = c.execute("UPDATE free_worker_tasks SET status='running',worker_id=?,updated_at=? WHERE id=? AND status='queued'",
+                            (worker_id, stamp, row["id"])).rowcount
+        c.commit()
+        result = dict(row) if changed else None
+        c.close()
+        if result:
+            result.update({"status": "running", "worker_id": worker_id})
+        return {"task": result, "queue_empty": False}
+
+    @router.post("/api/free-worker/tasks/{task_id}/complete")
+    async def complete(task_id: str, file: UploadFile = File(...),
+                       authorization: str | None = Header(default=None)):
+        worker_auth(authorization)
+        if file.content_type not in ("video/mp4", "application/octet-stream"):
+            raise HTTPException(400, "Worker must return an MP4")
+        c = connect()
+        row = c.execute("SELECT * FROM free_worker_tasks WHERE id=?", (task_id,)).fetchone()
+        if not row:
+            c.close()
+            raise HTTPException(404, "Task not found")
+        if row["status"] != "running":
+            c.close()
+            raise HTTPException(409, "Task is not leased to a worker")
+        data = await file.read()
+        if len(data) < 12 or len(data) > 300 * 1024 * 1024 or data[4:8] != b"ftyp":
+            c.close()
+            raise HTTPException(400, "Invalid MP4 or file exceeds 300 MB")
+        folder = Path(media_dir).resolve() / "free-worker" / row["job_id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"scene_{row['scene']:02d}.mp4"
+        path.write_bytes(data)
+        if not shutil.which("ffprobe"):
+            path.unlink(missing_ok=True)
+            c.close()
+            raise HTTPException(503, "ffprobe is unavailable")
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+            "format=duration:stream=codec_type,width,height", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=45)
+        try:
+            meta = json.loads(probe.stdout)
+            video = next(x for x in meta["streams"] if x["codec_type"] == "video")
+            duration = float(meta["format"]["duration"])
+            if duration <= 0 or video["height"] <= video["width"]:
+                raise ValueError("Output must be a non-empty portrait video")
+        except Exception as exc:
+            path.unlink(missing_ok=True)
+            c.close()
+            raise HTTPException(422, f"Worker output QA failed: {exc}")
+        stamp = datetime.now(timezone.utc).isoformat()
+        c.execute("UPDATE free_worker_tasks SET status='completed',output_path=?,updated_at=? WHERE id=?",
+                  (str(path), stamp, task_id))
+        c.commit()
+        remaining = c.execute("SELECT COUNT(*) FROM free_worker_tasks WHERE job_id=? AND status!='completed'",
+                              (row["job_id"],)).fetchone()[0]
+        c.close()
+        return {"task_id": task_id, "status": "completed", "duration_seconds": duration,
+                "width": video["width"], "height": video["height"], "pending": remaining}
+
+    @router.get("/api/free-worker/jobs/{job_id}")
+    def job_status(job_id: str, authorization: str | None = Header(default=None)):
+        admin_auth(authorization)
+        c = connect()
+        rows = c.execute("SELECT scene,status,worker_id,error,updated_at FROM free_worker_tasks WHERE job_id=? ORDER BY scene",
+                         (job_id,)).fetchall()
+        c.close()
+        return {"job_id": job_id, "scenes": [dict(x) for x in rows],
+                "complete": bool(rows) and all(x["status"] == "completed" for x in rows)}
+
+    return router
