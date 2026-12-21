@@ -160,7 +160,12 @@ def router_factory(admin_auth, db_path, media_dir):
         remaining = c.execute("SELECT COUNT(*) FROM free_worker_tasks WHERE job_id=? AND status!='completed'",
                               (row["job_id"],)).fetchone()[0]
         auto_assembly = None
-        if remaining == 0:
+        is_automated = c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='automated_production_jobs'"
+        ).fetchone() and c.execute(
+            "SELECT 1 FROM automated_production_jobs WHERE id=?", (row["job_id"],)
+        ).fetchone()
+        if remaining == 0 and is_automated:
             # The final worker completion automatically triggers ordered assembly + QA.
             ordered = c.execute("SELECT scene,output_path FROM free_worker_tasks WHERE job_id=? ORDER BY scene",
                                 (row["job_id"],)).fetchall()
