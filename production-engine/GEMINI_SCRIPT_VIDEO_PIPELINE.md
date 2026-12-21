@@ -1,50 +1,35 @@
-# Gemini script-to-video pipeline (IRISSA)
+# ASAI Free Gemini Studio — manual generation workflow
 
-## Implemented on the feature branch
-- Script-to-scene compiler (paragraph boundaries become scene boundaries; each scene is 3–15 seconds).
-- Hash-bound script/scene plan, cost quote and owner approval.
-- Gemini Omni 1.2 Flash Vertex AI Interactions API adapter using Google Application Default Credentials.
-- Generation disabled by default; no provider call when disabled.
-- Sequential scene submission, persisted idempotency keys, and `submission_unknown` fail-closed handling.
-- Polling, inline MP4 extraction, basic MP4 signature check, scene download, FFmpeg assembly, ffprobe portrait/duration QA and preview.
-- SQLite audit events for compilation, quote, approval, submissions, polling and assembly.
-- Unit tests for deterministic script compilation.
-- Docker image copies the new module; requirements include requests.
+## Policy
+- Zero paid video API calls. `GEMINI_VIDEO_ENABLED` remains false.
+- No Gemini/Vertex API credentials are needed for manual clip creation.
+- The owner uses the Gemini app/web UI only where their account offers a genuinely free video-generation option. If it asks for payment, credits, or a paid plan, stop and do not proceed.
+- No automatic public YouTube publishing. Final video approval is recorded separately; existing upload endpoint remains a separate private-upload step.
 
-## API workflow
-All endpoints require `Authorization: Bearer ENGINE_ADMIN_TOKEN`.
+## Mobile workflow
+1. Open https://asai-irissa-production-engine.onrender.com/manual-gemini on Android.
+2. Enter the existing `ENGINE_ADMIN_TOKEN` in the access field. Do not share it in chat or save it in public notes.
+3. Enter a title, language, target duration, character bible and script. Use one scene/dialogue per line. Each scene must fit 3–15 seconds and the total duration must fit the number of scenes.
+4. Create scene prompts. Use “Load/copy scene prompts” and paste each prompt into Gemini manually. Generate/download each scene as MP4 only if the account offers it without payment.
+5. Select the matching scene number and upload the MP4. Server validates MP4 container, portrait orientation and nonzero duration. Repeat for every scene.
+6. When all clips are uploaded, assemble. FFmpeg joins them; ffprobe checks portrait format, positive duration and audio stream.
+7. Open and review the final preview. Then approve the final video. Any new clip upload/reassembly resets approval.
+8. YouTube upload is a distinct action and remains private-first in the existing production engine. Public release requires a separate explicit decision.
 
-1. `POST /api/gemini/jobs` JSON: `{title, script, language, character_bible, target_seconds}`.
-2. Inspect the returned scene plan and hashes.
-3. `POST /api/gemini/jobs/{id}/quote`.
-4. Owner reviews exact quote and explicitly approves using `POST /api/gemini/jobs/{id}/approve` with `{approval_hash, max_cost_usd}`.
-5. `POST /api/gemini/jobs/{id}/generate` submits scenes sequentially.
-6. `POST /api/gemini/jobs/{id}/poll` checks provider operation status and stores completed inline MP4s.
-7. `GET /api/gemini/jobs/{id}` inspects job state.
-8. `POST /api/gemini/jobs/{id}/assemble` runs FFmpeg and ffprobe QA.
-9. `GET /api/gemini/jobs/{id}/preview` streams the assembled preview; individual clips use `GET /api/gemini/jobs/{id}/scenes/{scene}/download`.
+## Endpoints
+- `GET /manual-gemini`: mobile workflow UI.
+- `POST /api/gemini/jobs`: create script job and scene prompts.
+- `GET /api/gemini/jobs/{id}/prompt-pack`: retrieve prompt pack.
+- `POST /api/gemini/jobs/{id}/manual-upload`: multipart form fields `scene` and `file`.
+- `GET /api/gemini/jobs/{id}`: inspect progress.
+- `POST /api/gemini/jobs/{id}/assemble`: assemble and run media QA.
+- `GET /api/gemini/jobs/{id}/preview`: preview final MP4.
+- `POST /api/gemini/jobs/{id}/approve`: approve exact assembled artifact.
 
-## Render environment prerequisites
-- `ENGINE_ADMIN_TOKEN` (already present on the current service).
-- `GEMINI_VIDEO_ENABLED=false` (must remain false until owner explicitly authorizes paid generation).
-- `GEMINI_VERTEX_PROJECT_ID` and Google Cloud Application Default Credentials with Vertex AI permissions. Do not paste service-account keys into chat or commit them.
-- `GEMINI_VIDEO_MODEL=gemini-omni-1.2-flash`.
-- `GEMINI_VIDEO_PRICE_PER_SECOND_USD` and `GEMINI_VIDEO_MAX_COST_USD`, set only after checking current official pricing and the owner's approved spend ceiling.
-- Durable persistent storage for SQLite and MP4 assets. The existing Render free service has no confirmed persistent disk; local files can be lost on restart/redeploy.
+All API endpoints require `Authorization: Bearer ENGINE_ADMIN_TOKEN`.
 
-## Cost and safety
-- Google currently documents Gemini Omni 1.2 Flash at about USD 0.07 per second for 720p video. A 15-second scene is approximately USD 1.05 before other applicable charges. This is not a free-tier workflow.
-- Price is operator-configured and quote is blocked if either price or ceiling is absent. Recheck official pricing before setting it.
-- No paid fallback, no silent provider switching, and no generation while disabled.
-- Approval is tied to exact script/scene hashes, model, settings, quote expiry and maximum spend.
-- A timeout or ambiguous submission is marked `submission_unknown`; it must be reconciled before any retry.
-- No public publishing or automatic YouTube upload is exposed by these new endpoints. Existing separate private-upload flow remains isolated.
-- This is a feature-branch implementation, not yet merged or deployed. Run tests and staging checks before production rollout.
+## Storage limitation
+The Render service is currently free-tier and has no confirmed persistent disk. SQLite and uploaded media live on local service storage and may be lost on restart/redeploy. Treat this as a prototype handoff; download finished previews to the phone promptly. Durable storage requires a separately approved storage service.
 
-## Known limitations before production
-- Scene compiler uses paragraph breaks as scene boundaries; add explicit scene breaks in scripts.
-- Inline video payloads can be large; use durable object storage/GCS delivery for larger jobs.
-- Current QA checks MP4 signature and final portrait/duration metadata, not full visual quality, dialogue transcription, black-frame detection or audio quality.
-- Usage-based actual billing reconciliation, daily/monthly budgets, concurrency control, automated retry policy, notifications and a formal release-approval endpoint remain to be completed.
-- SQLite audit is append-only by application convention but not tamper-proof.
-- Persistent storage and authenticated Google Cloud workload identity must be configured and tested before enabling generation.
+## QA scope
+Automated checks: MP4 container signature, file size, portrait orientation, positive duration, audio stream presence on assembled file, ordered scene presence and FFmpeg/ffprobe success. Human review remains required for Mallanna identity, Telugu lip-sync, visual continuity, comedy timing, dialogue accuracy and audio quality. No AI visual-quality claims are made.
