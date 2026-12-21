@@ -5,6 +5,12 @@ on:
     paths:
       - "asai-irissa/**"
       - ".github/workflows/growth-autopilot-tests.yml"
+  push:
+    branches:
+      - "irissa/growth-autopilot-v1"
+    paths:
+      - "asai-irissa/**"
+      - ".github/workflows/growth-autopilot-tests.yml"
   workflow_dispatch:
 
 permissions:
