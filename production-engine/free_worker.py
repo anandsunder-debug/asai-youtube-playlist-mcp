@@ -170,7 +170,7 @@ def router_factory(admin_auth, db_path, media_dir):
                 raise HTTPException(409, "Scene sequence is incomplete; automatic assembly stopped")
             folder = Path(media_dir).resolve() / "free-worker" / row["job_id"]
             listing = folder / "concat.txt"
-            listing.write_text("\\n".join("file '" + Path(item["output_path"]).name + "'" for item in ordered),
+            listing.write_text("\n".join("file '" + Path(item["output_path"]).name + "'" for item in ordered),
                                encoding="utf-8")
             output = folder / "final.mp4"
             assembled = subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
