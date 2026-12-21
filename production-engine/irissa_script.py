@@ -1,7 +1,8 @@
 """IRISSA deterministic script-first stage; no LLM/API/video generation is invoked."""
 import json, sqlite3, uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Header, HTTPException\nfrom fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Header, HTTPException
+from fastapi.responses import HTMLResponse
 
 def compose(payload):
     def field(name, default="", limit=1200, required=False):
