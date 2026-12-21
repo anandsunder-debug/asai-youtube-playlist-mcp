@@ -65,6 +65,36 @@ def router_factory(admin_auth, db_path, media_dir):
         c.close()
         return {"job_id": job_id, "tasks": created, "pending": queued, "mode": "self_hosted_open_source_only"}
 
+    @router.post("/api/free-worker/render-script")
+    def render_script(payload: dict, authorization: str | None = Header(default=None)):
+        """Turn approved script lines into queued free CPU-renderer scene cards."""
+        admin_auth(authorization)
+        lines = payload.get("scenes")
+        if lines is None and isinstance(payload.get("script"), str):
+            lines = [line.strip() for line in payload["script"].splitlines() if line.strip()]
+        if not isinstance(lines, list) or not lines or len(lines) > 12:
+            raise HTTPException(400, "Provide 1–12 scene lines in scenes or script")
+        if any(not isinstance(line, str) or not line.strip() or len(line) > 1200 for line in lines):
+            raise HTTPException(400, "Each scene must be non-empty text up to 1,200 characters")
+        job_id = str(payload.get("job_id") or uuid.uuid4())
+        scenes = [{"scene": i + 1, "prompt": line.strip()} for i, line in enumerate(lines)]
+        c = connect()
+        stamp = datetime.now(timezone.utc).isoformat()
+        task_ids = []
+        for scene in scenes:
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{job_id}:{scene['scene']}:{scene['prompt']}"))
+            c.execute("""INSERT OR IGNORE INTO free_worker_tasks
+                (id,job_id,scene,prompt,status,worker_id,output_path,error,created_at,updated_at)
+                VALUES(?,?,?,?, 'queued',NULL,NULL,NULL,?,?)""",
+                (task_id, job_id, scene["scene"], scene["prompt"], stamp, stamp))
+            task_ids.append(task_id)
+        c.commit()
+        pending = c.execute("SELECT COUNT(*) FROM free_worker_tasks WHERE job_id=? AND status!='completed'", (job_id,)).fetchone()[0]
+        c.close()
+        return {"job_id": job_id, "tasks": task_ids, "pending": pending,
+                "renderer": "self_hosted_cpu_text_cards", "paid_generation": False,
+                "audio": "silent", "note": "This produces text-led cards, not character animation or spoken dialogue."}
+
     @router.post("/api/free-worker/claim")
     def claim(payload: dict, authorization: str | None = Header(default=None)):
         worker_auth(authorization)
