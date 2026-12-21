@@ -30,7 +30,7 @@ jobs:
       - name: Claim and render one queued scene
         working-directory: production-engine
         env:
-          IRISSA_API_URL: ${{ secrets.IRISSA_API_URL }}
+          IRISSA_API_URL: ${{ vars.IRISSA_API_URL || secrets.IRISSA_API_URL }}
           FREE_WORKER_TOKEN: ${{ secrets.FREE_WORKER_TOKEN }}
           IRISSA_WORKER_ID: github-actions-free-cpu
         run: |
