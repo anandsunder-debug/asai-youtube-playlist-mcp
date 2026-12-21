@@ -1,60 +1,50 @@
 # Gemini script-to-video pipeline (IRISSA)
 
-## Goal
-Turn an approved script into scene prompts and Gemini-generated MP4 clips, then reuse the existing FFmpeg assembly, QA, review and private-upload lifecycle. Gemini is the only configured video provider; there is no silent fallback.
+## Implemented on the feature branch
+- Script-to-scene compiler (paragraph boundaries become scene boundaries; each scene is 3–15 seconds).
+- Hash-bound script/scene plan, cost quote and owner approval.
+- Gemini Omni 1.2 Flash Vertex AI Interactions API adapter using Google Application Default Credentials.
+- Generation disabled by default; no provider call when disabled.
+- Sequential scene submission, persisted idempotency keys, and `submission_unknown` fail-closed handling.
+- Polling, inline MP4 extraction, basic MP4 signature check, scene download, FFmpeg assembly, ffprobe portrait/duration QA and preview.
+- SQLite audit events for compilation, quote, approval, submissions, polling and assembly.
+- Unit tests for deterministic script compilation.
+- Docker image copies the new module; requirements include requests.
 
-## Current state
-The production engine currently accepts manually generated clips, assembles them with FFmpeg, requires per-video approval, and uploads privately. It does not invoke Gemini. Render is currently on its free plan; no Gemini API secret or durable media store has been verified.
+## API workflow
+All endpoints require `Authorization: Bearer ENGINE_ADMIN_TOKEN`.
 
-## Target lifecycle
-1. Create a job with title, description, full script, language, duration target, portrait aspect ratio, character bible and reference-image manifest.
-2. Compile the script into a structured scene plan: scene number, duration, spoken dialogue, visual action, camera, location, continuity notes, negative prompt and reference image IDs.
-3. Run deterministic validation: total duration, per-scene limits, script/dialogue coverage, prohibited content, prompt size, portrait format and asset presence.
-4. Return a cost quote before any provider call. Quote must include model, clip count, requested seconds/resolution, price source/version, estimated amount, maximum amount, currency and expiry. If the provider cannot return a reliable quote, block generation.
-5. Require explicit concept-and-cost approval for that exact script hash, scene-plan hash, model, settings and maximum spend. Any change invalidates approval.
-6. Submit scenes sequentially with idempotency keys. Persist provider operation IDs before polling. Use bounded polling, retry only transient errors, and never retry ambiguous submissions automatically.
-7. Extract MP4 outputs, verify MIME/container, duration, resolution, audio stream, file size and checksum. Store each scene with provider metadata and cost record.
-8. Assemble scenes in order; run QA for black/silent frames, audio clipping, missing dialogue/captions, scene gaps, aspect ratio and total duration.
-9. Present one final preview with QA and actual cost. A second, separate approval is required for release.
-10. Upload privately only after release approval. Public visibility and scheduling remain separate, explicit actions.
-11. Record metrics and outcomes; only propose policy changes in shadow mode. Never let generated content edit code, credentials, budgets or policies.
+1. `POST /api/gemini/jobs` JSON: `{title, script, language, character_bible, target_seconds}`.
+2. Inspect the returned scene plan and hashes.
+3. `POST /api/gemini/jobs/{id}/quote`.
+4. Owner reviews exact quote and explicitly approves using `POST /api/gemini/jobs/{id}/approve` with `{approval_hash, max_cost_usd}`.
+5. `POST /api/gemini/jobs/{id}/generate` submits scenes sequentially.
+6. `POST /api/gemini/jobs/{id}/poll` checks provider operation status and stores completed inline MP4s.
+7. `GET /api/gemini/jobs/{id}` inspects job state.
+8. `POST /api/gemini/jobs/{id}/assemble` runs FFmpeg and ffprobe QA.
+9. `GET /api/gemini/jobs/{id}/preview` streams the assembled preview; individual clips use `GET /api/gemini/jobs/{id}/scenes/{scene}/download`.
 
-## Gemini integration contract
-- Provider: Gemini Interactions API, API version `v1beta`.
-- Default model: `gemini-omni-1.2-flash`, configurable only by an operator.
-- Input: one scene prompt plus approved reference images; target 9:16, 720p, short scene duration.
-- Output: MP4 video data; validate the actual response schema and fail closed on unknown content blocks.
-- Credential: `GEMINI_API_KEY` in Render secret storage only. Never accept API keys in request bodies or logs.
-- API calls are chargeable and availability/quota are project-specific. A free quota is not assumed.
-- No paid fallback (Veo, vidIQ, other vendors) and no provider switching without owner approval.
-
-## Required controls
-- `GEMINI_VIDEO_ENABLED=false` by default.
+## Render environment prerequisites
+- `ENGINE_ADMIN_TOKEN` (already present on the current service).
+- `GEMINI_VIDEO_ENABLED=false` (must remain false until owner explicitly authorizes paid generation).
+- `GEMINI_VERTEX_PROJECT_ID` and Google Cloud Application Default Credentials with Vertex AI permissions. Do not paste service-account keys into chat or commit them.
 - `GEMINI_VIDEO_MODEL=gemini-omni-1.2-flash`.
-- `GEMINI_VIDEO_MAX_COST_USD` hard per-job ceiling, plus a daily/monthly spend ceiling.
-- `GEMINI_VIDEO_PRICE_PER_SECOND_USD` must be populated from current official pricing before enabling. If absent or stale, quote returns blocked.
-- Approval binds to exact script and settings hashes, model and ceiling.
-- SQLite transaction/unique constraints for idempotency; provider request ID stored before polling.
-- Per-job and per-channel concurrency limits; exponential backoff only for safe transient polling; hard timeouts.
-- Redact API key, reference image bytes and generated media from logs.
-- Circuit breaker for 401/403/429/5xx and explicit operator kill switch.
-- No auto-publish. Existing private upload gate remains separate.
-- Audit records include actor, timestamp, hashes, model, estimate, actual usage/cost, operation ID, retries, output checksum and approvals.
+- `GEMINI_VIDEO_PRICE_PER_SECOND_USD` and `GEMINI_VIDEO_MAX_COST_USD`, set only after checking current official pricing and the owner's approved spend ceiling.
+- Durable persistent storage for SQLite and MP4 assets. The existing Render free service has no confirmed persistent disk; local files can be lost on restart/redeploy.
 
-## Free-tier and deployment constraints
-The existing Render service is free-tier and has no confirmed persistent disk. Generated MP4s, SQLite jobs and audit history must not be considered durable across restarts. Do not enable automatic generation until storage durability and a budget source are configured. Do not create paid infrastructure or attach billing automatically.
+## Cost and safety
+- Google currently documents Gemini Omni 1.2 Flash at about USD 0.07 per second for 720p video. A 15-second scene is approximately USD 1.05 before other applicable charges. This is not a free-tier workflow.
+- Price is operator-configured and quote is blocked if either price or ceiling is absent. Recheck official pricing before setting it.
+- No paid fallback, no silent provider switching, and no generation while disabled.
+- Approval is tied to exact script/scene hashes, model, settings, quote expiry and maximum spend.
+- A timeout or ambiguous submission is marked `submission_unknown`; it must be reconciled before any retry.
+- No public publishing or automatic YouTube upload is exposed by these new endpoints. Existing separate private-upload flow remains isolated.
+- This is a feature-branch implementation, not yet merged or deployed. Run tests and staging checks before production rollout.
 
-## Implementation plan
-- Stage A (safe): script schema, scene compiler, validation, hash-bound quote/approval, audit schema, provider interface and tests; Gemini disabled by default.
-- Stage B: Gemini Interactions adapter and output parser; integration tests with mocked responses only.
-- Stage C: configure a secret and a verified current price ceiling, then run one owner-approved low-cost test.
-- Stage D: enable production jobs after storage, rate limits, observability and recovery tests pass.
-
-## Acceptance tests
-- No API call when disabled, key missing, price missing/stale, quote expired, budget exceeded or approval hash mismatch.
-- Repeated submit with same idempotency key cannot create a second chargeable operation.
-- A timeout after submission becomes `submission_unknown`; never resubmit until reconciled.
-- Unknown response schema, missing video bytes, invalid MP4 or incomplete scene set fails the job closed.
-- Changing script, prompt, reference images, model, duration or output settings invalidates concept approval.
-- Reassembly or media changes invalidate release approval.
-- Public upload cannot occur through this pipeline.
+## Known limitations before production
+- Scene compiler uses paragraph breaks as scene boundaries; add explicit scene breaks in scripts.
+- Inline video payloads can be large; use durable object storage/GCS delivery for larger jobs.
+- Current QA checks MP4 signature and final portrait/duration metadata, not full visual quality, dialogue transcription, black-frame detection or audio quality.
+- Usage-based actual billing reconciliation, daily/monthly budgets, concurrency control, automated retry policy, notifications and a formal release-approval endpoint remain to be completed.
+- SQLite audit is append-only by application convention but not tamper-proof.
+- Persistent storage and authenticated Google Cloud workload identity must be configured and tested before enabling generation.
