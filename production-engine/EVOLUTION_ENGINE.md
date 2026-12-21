@@ -25,7 +25,7 @@ A deterministic discovery kernel consumes already-authorized content metadata an
 The v1 heuristic is 0.45 times log(1 + mean engaged views), plus 0.35 times corpus rarity, plus 0.20 times corpus coverage. It sorts candidates only inside the supplied dataset. It is not a forecast, causal impact estimate, or comparison against all YouTube content. Calibrate using historical experiments before using it for automated decisions.
 
 ## Next milestones
-1. Connect read-only YouTube Analytics/Data API ingestion with verified channel identity and explicit OAuth scopes.
+1. Import authorized vidIQ observations through the control-room JSON loader. The ChatGPT vidIQ connector is not callable by the Render service directly; no OAuth or background sync is claimed.
 2. Add durable, versioned storage and provenance; do not rely on ephemeral Render filesystem for organism memory.
 3. Add cluster evolution over time and experiment records with control/baseline cohorts.
 4. Render the evolving content universe as a graph, not merely a KPI dashboard.
