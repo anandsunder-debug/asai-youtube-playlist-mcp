@@ -1,14 +1,13 @@
-import os, json, sqlite3, uuid, subprocess, shutil, time, hmac, hashlib, base64, html
+import os, json, sqlite3, uuid, subprocess, shutil
 from pathlib import Path
 from datetime import datetime, timezone
 from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, FileResponse
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 import control_loop as irissa
 import evolution_engine as evolution
-import youtube_readonly
 
 ROOT=Path(os.getenv("DATA_DIR","./data")).resolve(); ROOT.mkdir(parents=True,exist_ok=True)
 DB=ROOT/"engine.sqlite3"; MEDIA=ROOT/"media"; MEDIA.mkdir(exist_ok=True)
@@ -146,106 +145,14 @@ def evolution_map():
     return HTMLResponse(page.read_text(encoding='utf-8'))
 
 @app.post('/api/irissa/evolution/evaluate')
-def evaluate_irissa_evolution(payload:dict, authorization:str|None=Header(default=None)):
-    auth(authorization)
+def evaluate_irissa_evolution(payload:dict):
+    # Read-only, bounded analysis endpoint; no data is persisted or acted upon.
     records = payload.get('records')
     if not isinstance(records, list):
         raise HTTPException(400, 'records must be an array')
-    if len(records) > 10000:
-        raise HTTPException(413, 'Dataset exceeds 10,000 content records')
+    if len(records) > 1000:
+        raise HTTPException(413, 'Dataset exceeds 1,000 content records')
     try:
         return evolution.evaluate(records)
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(400, str(exc))
-
-
-def _oauth_state():
-    nonce = uuid.uuid4().hex
-    stamp = str(int(time.time()))
-    payload = stamp + ":" + nonce
-    sig = hmac.new(os.environ["ENGINE_ADMIN_TOKEN"].encode(), payload.encode(), hashlib.sha256).hexdigest()
-    return base64.urlsafe_b64encode((payload + ":" + sig).encode()).decode().rstrip("=")
-
-def _valid_oauth_state(state):
-    try:
-        decoded = base64.urlsafe_b64decode(state + "=" * (-len(state) % 4)).decode()
-        stamp, nonce, sig = decoded.split(":")
-        payload = stamp + ":" + nonce
-        expected = hmac.new(os.environ["ENGINE_ADMIN_TOKEN"].encode(), payload.encode(), hashlib.sha256).hexdigest()
-        return abs(int(time.time()) - int(stamp)) <= 600 and hmac.compare_digest(sig, expected)
-    except Exception:
-        return False
-
-@app.get("/api/irissa/youtube/oauth/start")
-def youtube_oauth_start(authorization:str|None=Header(default=None)):
-    auth(authorization)
-    required = ["YOUTUBE_READONLY_CLIENT_ID", "YOUTUBE_READONLY_CLIENT_SECRET", "YOUTUBE_OAUTH_REDIRECT_URI", "ENGINE_ADMIN_TOKEN"]
-    missing = [key for key in required if not os.getenv(key)]
-    if missing:
-        raise HTTPException(503, "Configure these Render environment variables first: " + ", ".join(missing))
-    from google_auth_oauthlib.flow import Flow
-    flow = Flow.from_client_config(
-        {"web":{"client_id":os.environ["YOUTUBE_READONLY_CLIENT_ID"],"client_secret":os.environ["YOUTUBE_READONLY_CLIENT_SECRET"],
-                "auth_uri":"https://accounts.google.com/o/oauth2/auth",
-                "token_uri":"https://oauth2.googleapis.com/token"}},
-        scopes=youtube_readonly.SCOPES, redirect_uri=os.environ["YOUTUBE_OAUTH_REDIRECT_URI"])
-    state = _oauth_state()
-    url, _ = flow.authorization_url(state=state, access_type="offline", prompt="consent",
-                                    include_granted_scopes="true")
-    return {"authorization_url":url,"state_expires_in_seconds":600,
-            "scopes":youtube_readonly.SCOPES,"note":"Owner authorization only; read-only scopes."}
-
-@app.get("/api/irissa/youtube/oauth/callback", response_class=HTMLResponse)
-def youtube_oauth_callback(code:str|None=None,state:str|None=None,error:str|None=None):
-    if error:
-        raise HTTPException(400, "Google authorization was not completed: " + error)
-    if not code or not state or not _valid_oauth_state(state):
-        raise HTTPException(400, "Invalid or expired OAuth state. Start the connection again from the authenticated control room.")
-    from google_auth_oauthlib.flow import Flow
-    flow = Flow.from_client_config(
-        {"web":{"client_id":os.environ["YOUTUBE_READONLY_CLIENT_ID"],"client_secret":os.environ["YOUTUBE_READONLY_CLIENT_SECRET"],
-                "auth_uri":"https://accounts.google.com/o/oauth2/auth",
-                "token_uri":"https://oauth2.googleapis.com/token"}},
-        scopes=youtube_readonly.SCOPES, state=state, redirect_uri=os.environ["YOUTUBE_OAUTH_REDIRECT_URI"])
-    flow.fetch_token(code=code)
-    token = flow.credentials.refresh_token
-    if not token:
-        raise HTTPException(400, "Google did not return a refresh token. Revoke this app's access in your Google account and retry with consent.")
-    safe_token = html.escape(token, quote=True)
-    return HTMLResponse("""<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>
-<title>ASAI YouTube authorization</title><main style='font:16px system-ui;max-width:720px;margin:35px auto;padding:16px'>
-<h1>ASAI read-only authorization complete</h1>
-<p>Google granted the requested YouTube read-only scopes. Copy the refresh token below directly into the Render environment variable <b>YOUTUBE_READONLY_REFRESH_TOKEN</b>. Do not send it in chat or save it in GitHub.</p>
-<textarea id=t readonly style='width:100%;height:100px'>""" + safe_token + """</textarea>
-<button onclick="navigator.clipboard.writeText(document.querySelector('#t').value)">Copy refresh token</button>
-<p>In Render, add the environment variable, save changes and restart the existing production-engine service. Then return to the control room and run Sync from YouTube.</p>
-<p>This page does not store the token on the server. Close it after copying.</p></main>""")
-
-@app.get("/api/irissa/youtube/status")
-def youtube_status(authorization:str|None=Header(default=None)):
-    auth(authorization)
-    keys = ["YOUTUBE_READONLY_CLIENT_ID","YOUTUBE_READONLY_CLIENT_SECRET","YOUTUBE_READONLY_REFRESH_TOKEN","EXPECTED_CHANNEL_ID"]
-    configured = [key for key in keys if bool(os.getenv(key))]
-    missing = [key for key in keys if not os.getenv(key)]
-    return {"connected":not missing,"configured":configured,"missing":missing,
-            "scopes":youtube_readonly.SCOPES,"mode":"read_only",
-            "note":"Status checks configuration only; ownership is verified on snapshot."}
-
-@app.post("/api/irissa/youtube/snapshot")
-def youtube_snapshot(payload:dict|None=None,authorization:str|None=Header(default=None)):
-    auth(authorization)
-    try:
-        days = int((payload or {}).get("days",90))
-        limit = int((payload or {}).get("max_videos",1000))
-        if days < 1 or days > 365 or limit < 1 or limit > 1000:
-            raise HTTPException(400,"days must be 1–365 and max_videos 1–1000")
-        expected = os.getenv("EXPECTED_CHANNEL_ID","UCcVTqiJwpRyEkHDGUTv0hhg")
-        return youtube_readonly.fetch_snapshot(expected,days,limit)
-    except HTTPException:
-        raise
-    except PermissionError as exc:
-        raise HTTPException(403,str(exc))
-    except RuntimeError as exc:
-        raise HTTPException(503,str(exc))
-    except Exception as exc:
-        raise HTTPException(502,"YouTube read-only retrieval failed: "+str(exc)[:400])
