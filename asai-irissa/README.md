@@ -49,3 +49,18 @@ Current limitations and safety boundaries:
 - Safety validation does not establish statistical efficacy or business benefit.
 - Any code or active-policy change must be implemented as a reviewed change set, tested in CI/staging, explicitly approved, deployed with canary/rollback controls, and evaluated against post-deployment outcomes.
 - SQLite remains local to the service filesystem unless persistent storage is configured.
+
+
+## Autonomous Channel Organism (v1)
+
+A separate Streamlit page is available at **Channel Organism** in the Streamlit multipage navigation. It implements a bounded operating loop:
+
+1. **Sense:** retrieve the last 90 days of channel-owner analytics through the existing read-only OAuth adapter.
+2. **Diagnose:** evaluate discovery, retention, subscriber conversion and loyalty; compare recent and earlier halves of the reporting window.
+3. **Prioritize:** generate an evidence-linked action queue with severity and explicit unknowns.
+4. **Learn:** accept owner feedback (helpful / neutral / not helpful). After at least five feedback records for an agent, internal prioritization weight can adapt within 0.90–1.10.
+5. **Repeat:** subsequent sensing cycles use the updated prioritization weights.
+
+The organism does not rewrite its code, tune metric thresholds, publish content, edit metadata, modify playlists, or change channel settings. External actions remain owner-approved. The first version is an observe-and-recommend organism, not an unsupervised publisher.
+
+Set `IRISSA_DB_PATH` to a durable SQLite location. On Render, attach a persistent disk and point this variable to its mount path before relying on cycle history and feedback as long-term memory. Without a persistent disk, local filesystem data may be lost on redeploy/restart.
