@@ -1,7 +1,7 @@
 """IRISSA deterministic script-first stage; no LLM/API/video generation is invoked."""
 import json, sqlite3, uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException\nfrom fastapi.responses import HTMLResponse
 
 def compose(payload):
     def field(name, default="", limit=1200, required=False):
@@ -50,6 +50,22 @@ def router_factory(admin_auth, db_path):
         c.execute("CREATE TABLE IF NOT EXISTS irissa_scripts(id TEXT PRIMARY KEY,title TEXT,language TEXT,status TEXT,payload TEXT,created_at TEXT)")
         c.execute("CREATE TABLE IF NOT EXISTS irissa_script_audit(id INTEGER PRIMARY KEY,script_id TEXT,event TEXT,details TEXT,at TEXT)")
         c.commit(); return c
+    @router.get("/script-studio",response_class=HTMLResponse)
+    def script_studio():
+        return """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>
+<title>IRISSA Script Studio</title><style>body{font:16px system-ui;max-width:760px;margin:18px auto;padding:0 14px;background:#f6f7f9;color:#171717}section{background:white;border:1px solid #ddd;border-radius:12px;padding:14px;margin:12px 0}input,textarea,button{box-sizing:border-box;width:100%;font:inherit;padding:11px;margin:5px 0;border:1px solid #ccc;border-radius:8px}button{background:#171717;color:white;border:0}textarea{min-height:90px}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<h2>ASAI · IRISSA Script Studio</h2><p>Compose and save a written 4-scene draft. This stage does not render video or call a paid AI API.</p>
+<section><input id=token type=password placeholder='ENGINE_ADMIN_TOKEN' autocomplete=off>
+<input id=title placeholder='Video title' value='Mallanna Automate Chesindu!'>
+<input id=lead value='Mallanna' placeholder='Lead character'><input id=foil value='Boss' placeholder='Second character'>
+<input id=language value='Telangana Telugu' placeholder='Language'>
+<input id=seconds type=number min=20 max=90 value=50 placeholder='Duration seconds'>
+<textarea id=premise placeholder='Premise / opening situation'></textarea>
+<textarea id=conflict placeholder='Conflict / escalation'></textarea>
+<textarea id=twist placeholder='Unexpected reversal'></textarea>
+<textarea id=punchline placeholder='Final punchline'></textarea>
+<button onclick=generate()>Generate and save script</button></section><section><b>Saved script</b><pre id=out>Complete the brief to generate a draft.</pre></section>
+<script>async function generate(){let p={title:title.value,lead_character:lead.value,foil_character:foil.value,language:language.value,target_seconds:Number(seconds.value),premise:premise.value,conflict:conflict.value,twist:twist.value,punchline:punchline.value};try{let r=await fetch('/api/irissa/scripts/generate',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token.value},body:JSON.stringify(p)});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));out.textContent=j.script_text+'\\n\\nSTATUS: '+j.status+'\\nSCRIPT ID: '+j.id+'\\n\\n'+JSON.stringify(j.production_notes,null,2);if(navigator.clipboard)await navigator.clipboard.writeText(j.script_text)}catch(e){out.textContent=e.message}}</script>"""
     @router.post("/api/irissa/scripts/generate")
     def generate(payload:dict,authorization:str|None=Header(default=None)):
         admin_auth(authorization); result=compose(payload); sid=str(uuid.uuid4())
