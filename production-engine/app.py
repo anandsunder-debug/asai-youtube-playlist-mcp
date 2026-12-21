@@ -27,6 +27,8 @@ from free_worker import router_factory as free_worker_router_factory
 app.include_router(free_worker_router_factory(auth, DB, MEDIA))
 from automated_pipeline import router_factory as automated_pipeline_router_factory
 app.include_router(automated_pipeline_router_factory(auth, DB, MEDIA))
+from irissa_script import router_factory as irissa_script_router_factory
+app.include_router(irissa_script_router_factory(auth, DB))
 def job_or_404(c,jid):
  r=c.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
  if not r: raise HTTPException(404,"Job not found")
