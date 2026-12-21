@@ -21,6 +21,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
+      - run: pip install -r requirements-test.txt
       - run: python -m compileall -q app.py control_loop.py evolution_engine.py
       - name: Test evolution engine
         run: python -m unittest discover -s tests -v
