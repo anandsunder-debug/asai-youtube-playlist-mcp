@@ -27,6 +27,28 @@ def job_or_404(c,jid):
  r=c.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
  if not r: raise HTTPException(404,"Job not found")
  return r
+@app.get("/manual-gemini",response_class=HTMLResponse)
+def manual_gemini_page():
+ return """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>ASAI Free Gemini Studio</title>
+<style>body{font:16px system-ui;max-width:760px;margin:20px auto;padding:0 14px;background:#fafafa;color:#171717}section{background:white;border:1px solid #ddd;border-radius:12px;padding:14px;margin:12px 0}input,textarea,button{box-sizing:border-box;width:100%;font:inherit;padding:11px;margin:5px 0}textarea{min-height:130px}button{background:#161616;color:white;border:0;border-radius:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere}.hint{color:#555;font-size:14px}</style>
+<h1>ASAI · Free Gemini Studio</h1><p>Manual Gemini generation. No paid API calls. Upload clips here for automated assembly and QA.</p>
+<section><h3>1 · Access</h3><input id=token type=password placeholder='ENGINE_ADMIN_TOKEN'></section>
+<section><h3>2 · Create script job</h3><input id=title placeholder='Video title'><input id=lang value='Telugu' placeholder='Language'><input id=duration type=number value=30 min=6 max=180 placeholder='Target seconds'><textarea id=character placeholder='Character continuity bible (Mallanna appearance, wardrobe, location)'></textarea><textarea id=script placeholder='Write one scene/dialogue per line. Keep each scene 3–15 seconds.'></textarea><button onclick=createJob()>Create scene prompts</button><pre id=jobout></pre></section>
+<section><h3>3 · Generate manually in Gemini</h3><p class=hint>Copy each scene prompt below into Gemini. Use only an actually available free generation option. If Gemini requests payment/credits or offers no video generation on your account, stop—do not purchase.</p><button onclick=loadPrompts()>Load/copy scene prompts</button><pre id=prompts></pre></section>
+<section><h3>4 · Upload generated clips</h3><input id=scene type=number min=1 max=12 value=1><input id=file type=file accept='video/mp4'><button onclick=uploadClip()>Upload selected scene MP4</button><button onclick=status()>Check scene completion</button><pre id=uploadout></pre></section>
+<section><h3>5 · Assemble, QA and approve</h3><button onclick=assemble()>Assemble clips and run QA</button><button onclick=preview()>Open final preview</button><button onclick=approve()>Approve final video</button><pre id=qa></pre></section>
+<script>
+let jobId=null;const H=()=>({'Authorization':'Bearer '+document.querySelector('#token').value});
+async function call(url,opts={}){let r=await fetch(url,{...opts,headers:{...H(),...(opts.headers||{})}});let x=await r.json();if(!r.ok)throw Error(x.detail||JSON.stringify(x));return x}
+function show(id,x){document.querySelector('#'+id).textContent=JSON.stringify(x,null,2)}
+async function createJob(){try{let x=await call('/api/gemini/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:title.value,language:lang.value,target_seconds:Number(duration.value),character_bible:character.value,script:script.value})});jobId=x.id;show('jobout',x);document.querySelector('#prompts').textContent='Job ID: '+jobId+'\nUse Load/copy scene prompts.'}catch(e){jobout.textContent=e.message}}
+async function loadPrompts(){try{if(!jobId)throw Error('Create a job first');let x=await call('/api/gemini/jobs/'+jobId+'/prompt-pack');let s=x.scenes.map(a=>'SCENE '+a.scene+' ('+a.duration_seconds+'s)\nDIALOGUE: '+a.dialogue+'\nPROMPT:\n'+a.prompt).join('\n\n---\n\n');prompts.textContent=s;if(navigator.clipboard)await navigator.clipboard.writeText(s)}catch(e){prompts.textContent=e.message}}
+async function uploadClip(){try{if(!jobId)throw Error('Create a job first');let d=new FormData();d.append('scene',scene.value);d.append('file',file.files[0]);let x=await call('/api/gemini/jobs/'+jobId+'/manual-upload',{method:'POST',body:d});show('uploadout',x)}catch(e){uploadout.textContent=e.message}}
+async function status(){try{show('uploadout',await call('/api/gemini/jobs/'+jobId))}catch(e){uploadout.textContent=e.message}}
+async function assemble(){try{show('qa',await call('/api/gemini/jobs/'+jobId+'/assemble',{method:'POST'}))}catch(e){qa.textContent=e.message}}
+function preview(){if(!jobId)return;window.open('/api/gemini/jobs/'+jobId+'/preview','_blank')}
+async function approve(){try{show('qa',await call('/api/gemini/jobs/'+jobId+'/approve',{method:'POST'}))}catch(e){qa.textContent=e.message}}
+</script>"""
 @app.get("/health")
 def health(): return {"status":"ok","engine":"ASAI-IRISSA Production Engine","version":"0.1.0"}
 @app.get("/",response_class=HTMLResponse)
