@@ -2,7 +2,7 @@
 import os, json, uuid, hashlib, sqlite3, base64, subprocess, shutil
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, UploadFile, File, Form
 import requests
 from google.auth import default as google_auth_default
 from google.auth.transport.requests import Request as GoogleAuthRequest
@@ -50,7 +50,9 @@ def router_factory(auth_fn, db_path, media_dir):
         try: scenes=compile_script(p.get("script"),p.get("language","Telugu"),p.get("character_bible",""),p.get("target_seconds",30))
         except (ValueError,TypeError) as e: raise HTTPException(400,str(e))
         j=str(uuid.uuid4()); sh=digest({"script":p["script"],"language":p.get("language","Telugu"),"character_bible":p.get("character_bible","")}); ch=digest(scenes)
-        c=db(); c.execute("INSERT INTO gemini_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)",(j,(p.get("title") or "ASAI video")[:100],p["script"],json.dumps(scenes,ensure_ascii=False),sh,ch,"draft",None,None,None,now())); log(c,j,"script_compiled",{"script_hash":sh,"scene_hash":ch}); c.commit(); c.close()
+        c=db(); c.execute("INSERT INTO gemini_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)",(j,(p.get("title") or "ASAI video")[:100],p["script"],json.dumps(scenes,ensure_ascii=False),sh,ch,"awaiting_manual_clips",None,None,None,now()))
+        for s in scenes: c.execute("INSERT INTO gemini_scenes(job_id,scene,idem,status,interaction_id,error,output_path) VALUES(?,?,?,'awaiting_manual_clip',NULL,NULL,NULL)",(j,s["scene"],digest({"job":j,"scene":s["scene"],"scene_hash":ch,"mode":"manual"})))
+        log(c,j,"script_compiled",{"script_hash":sh,"scene_hash":ch,"mode":"free_manual"}); c.commit(); c.close()
         return {"id":j,"status":"draft","script_hash":sh,"scene_hash":ch,"scenes":scenes}
     @router.post("/api/gemini/jobs/{j}/quote")
     def quote(j:str,authorization:str|None=Header(default=None)):
@@ -72,6 +74,36 @@ def router_factory(auth_fn, db_path, media_dir):
         if p.get("approval_hash")!=r["approval_hash"] or p.get("max_cost_usd")!=q["max_cost_usd"]: raise HTTPException(409,"Approval must match exact script, scene plan and ceiling")
         c.execute("UPDATE gemini_jobs SET approved_at=?,status='approved' WHERE id=?",(now(),j)); log(c,j,"cost_approved",{"approval_hash":r["approval_hash"],"max_cost_usd":q["max_cost_usd"]}); c.commit(); c.close()
         return {"status":"approved","approval_hash":r["approval_hash"]}
+    @router.get("/api/gemini/jobs/{j}/prompt-pack")
+    def prompt_pack(j:str,authorization:str|None=Header(default=None)):
+        auth(authorization); c=db(); r=job(c,j); c.close()
+        return {"title":r["title"],"scenes":json.loads(r["scenes"]),"instructions":"Generate each scene manually in Gemini using the prompt. Download each clip as MP4, then upload it to the matching scene number. Use only a free tier; do not proceed if Gemini asks for payment or credits."}
+    @router.post("/api/gemini/jobs/{j}/manual-upload")
+    async def manual_upload(j:str,scene:int=Form(...),file:UploadFile=File(...),authorization:str|None=Header(default=None)):
+        auth(authorization)
+        if file.content_type not in ("video/mp4","application/octet-stream"): raise HTTPException(400,"Upload MP4 clips only")
+        c=db(); r=job(c,j)
+        row=c.execute("SELECT status FROM gemini_scenes WHERE job_id=? AND scene=?",(j,scene)).fetchone()
+        if not row: c.close(); raise HTTPException(404,"Scene number not found in script")
+        data=await file.read()
+        if len(data)>300*1024*1024: c.close(); raise HTTPException(413,"Clip exceeds 300 MB")
+        if len(data)<12 or data[4:8]!=b"ftyp": c.close(); raise HTTPException(400,"File does not look like a valid MP4")
+        folder=Path(media_dir).resolve()/"gemini"/j; folder.mkdir(parents=True,exist_ok=True)
+        path=folder/f"scene_{scene:02d}.mp4"; path.write_bytes(data)
+        if not shutil.which("ffprobe"): c.close(); raise HTTPException(503,"ffprobe is unavailable")
+        probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type,width,height","-of","json",str(path)],capture_output=True,text=True,timeout=45)
+        try:
+            meta=json.loads(probe.stdout); streams=meta["streams"]; duration=float(meta["format"]["duration"])
+            v=next(x for x in streams if x["codec_type"]=="video")
+            if duration<=0 or v["height"]<=v["width"]: raise ValueError("clip must be non-empty portrait video")
+        except Exception as e:
+            path.unlink(missing_ok=True); c.close(); raise HTTPException(422,"Clip QA failed: "+str(e))
+        c.execute("UPDATE gemini_scenes SET status='completed',output_path=?,error=NULL WHERE job_id=? AND scene=?",(str(path),j,scene))
+        pending=c.execute("SELECT COUNT(*) FROM gemini_scenes WHERE job_id=? AND status!='completed'",(j,)).fetchone()[0]
+        if pending==0: c.execute("UPDATE gemini_jobs SET status='clips_ready' WHERE id=?",(j,))
+        log(c,j,"manual_clip_uploaded",{"scene":scene,"bytes":len(data),"duration_seconds":duration,"width":v["width"],"height":v["height"],"mode":"free_manual"})
+        c.commit(); c.close()
+        return {"scene":scene,"status":"accepted","duration_seconds":duration,"width":v["width"],"height":v["height"],"remaining_scenes":pending}
     @router.post("/api/gemini/jobs/{j}/generate")
     def generate(j:str,authorization:str|None=Header(default=None)):
         auth(authorization)
@@ -173,6 +205,7 @@ def router_factory(auth_fn, db_path, media_dir):
             meta=json.loads(probe.stdout); streams=meta["streams"]; duration=float(meta["format"]["duration"])
             video=next(x for x in streams if x["codec_type"]=="video")
             if not (video["height"]>video["width"] and duration>0): raise ValueError("not portrait or zero duration")
+            if not any(x["codec_type"]=="audio" for x in streams): raise ValueError("final video has no audio stream")
         except Exception as e: raise HTTPException(422,"Final video QA failed: "+str(e))
         c.execute("UPDATE gemini_jobs SET status='assembled' WHERE id=?",(j,)); log(c,j,"assembled",{"duration_seconds":duration,"width":video["width"],"height":video["height"],"bytes":output.stat().st_size}); c.commit(); c.close()
         return {"status":"assembled","duration_seconds":duration,"width":video["width"],"height":video["height"],"preview_url":f"/api/gemini/jobs/{j}/preview","release_approval_required":True}
