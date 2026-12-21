@@ -19,6 +19,7 @@ def compile_script(script, language="Telugu", character_bible="", target_seconds
     if not paragraphs: raise ValueError("script is empty")
     if not 6<=int(target_seconds)<=180: raise ValueError("target_seconds must be 6–180")
     if len(paragraphs)>12: raise ValueError("maximum 12 scenes; combine dialogue paragraphs")
+    if int(target_seconds)<3*len(paragraphs) or int(target_seconds)>15*len(paragraphs): raise ValueError("target duration must allow 3–15 seconds per scene; adjust scene breaks or target duration")
     base,rem=divmod(int(target_seconds),len(paragraphs))
     scenes=[]
     for i,p in enumerate(paragraphs):
