@@ -1,5 +1,5 @@
 """Fail-closed Gemini script-to-video integration. Disabled unless explicitly enabled."""
-import os, json, uuid, hashlib, sqlite3
+import os, json, uuid, hashlib, sqlite3, base64
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from fastapi import APIRouter, Header, HTTPException
@@ -34,7 +34,7 @@ def router_factory(auth_fn, db_path, media_dir):
     def db():
         c=sqlite3.connect(db_path); c.row_factory=sqlite3.Row
         c.execute("""CREATE TABLE IF NOT EXISTS gemini_jobs(id TEXT PRIMARY KEY,title TEXT,script TEXT,scenes TEXT,script_hash TEXT,scene_hash TEXT,status TEXT,quote TEXT,approval_hash TEXT,approved_at TEXT,created_at TEXT)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS gemini_scenes(job_id TEXT,scene INTEGER,idem TEXT UNIQUE,status TEXT,interaction_id TEXT,error TEXT,PRIMARY KEY(job_id,scene))""")
+        c.execute("""CREATE TABLE IF NOT EXISTS gemini_scenes(job_id TEXT,scene INTEGER,idem TEXT UNIQUE,status TEXT,interaction_id TEXT,error TEXT,output_path TEXT,PRIMARY KEY(job_id,scene))""")
         c.execute("""CREATE TABLE IF NOT EXISTS gemini_audit(id INTEGER PRIMARY KEY,job_id TEXT,event TEXT,details TEXT,at TEXT)""")
         c.commit(); return c
     def auth(a): auth_fn(a)
@@ -108,4 +108,50 @@ def router_factory(auth_fn, db_path, media_dir):
     def status(j:str,authorization:str|None=Header(default=None)):
         auth(authorization); c=db(); r=job(c,j); ss=c.execute("SELECT scene,status,interaction_id,error FROM gemini_scenes WHERE job_id=? ORDER BY scene",(j,)).fetchall(); c.close()
         return {"id":j,"status":r["status"],"scenes":[dict(x) for x in ss],"note":"Generation operations are submitted; polling/download/assembly QA remains a follow-on integration."}
+    @router.post("/api/gemini/jobs/{j}/poll")
+    def poll(j:str,authorization:str|None=Header(default=None)):
+        auth(authorization); project=os.getenv("GEMINI_VERTEX_PROJECT_ID")
+        if not project: raise HTTPException(503,"Vertex project ID missing")
+        try:
+            creds,_=google_auth_default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+            if not creds.valid: creds.refresh(GoogleAuthRequest())
+        except Exception: raise HTTPException(503,"Google Cloud ADC credentials unavailable")
+        c=db(); r=job(c,j); rows=c.execute("SELECT * FROM gemini_scenes WHERE job_id=?",(j,)).fetchall()
+        results=[]; folder=Path(media_dir).resolve()/"gemini"/j; folder.mkdir(parents=True,exist_ok=True)
+        for row in rows:
+            if not row["interaction_id"]:
+                results.append({"scene":row["scene"],"status":row["status"]}); continue
+            try:
+                response=requests.get(f"https://aiplatform.googleapis.com/v1beta1/projects/{project}/locations/global/interactions/{row['interaction_id']}",headers={"Authorization":"Bearer "+creds.token},timeout=60)
+                response.raise_for_status(); data=response.json(); state=data.get("status","in_progress")
+                if state=="completed":
+                    video=None
+                    for step in data.get("steps",[]):
+                        for item in step.get("content",[]):
+                            if item.get("type")=="video" and item.get("mime_type")=="video/mp4" and item.get("data"):
+                                video=base64.b64decode(item["data"],validate=True)
+                    if not video or len(video)<12 or video[4:8]!=b"ftyp":
+                        raise ValueError("Completed response did not contain a valid inline MP4")
+                    path=folder/f"scene_{row['scene']:02d}.mp4"; path.write_bytes(video)
+                    c.execute("UPDATE gemini_scenes SET status='completed',output_path=?,error=NULL WHERE job_id=? AND scene=?",(str(path),j,row["scene"]))
+                    results.append({"scene":row["scene"],"status":"completed","bytes":len(video)})
+                elif state in ("failed","cancelled"):
+                    c.execute("UPDATE gemini_scenes SET status=?,error=? WHERE job_id=? AND scene=?",(state,json.dumps(data.get("error",{}))[:400],j,row["scene"]))
+                    results.append({"scene":row["scene"],"status":state})
+                else: results.append({"scene":row["scene"],"status":state})
+            except Exception as e:
+                results.append({"scene":row["scene"],"status":"poll_error","error":str(e)[:200]})
+            c.commit()
+        remaining=c.execute("SELECT COUNT(*) FROM gemini_scenes WHERE job_id=? AND status!='completed'",(j,)).fetchone()[0]
+        if rows and remaining==0: c.execute("UPDATE gemini_jobs SET status='clips_ready' WHERE id=?",(j,)); c.commit()
+        log(c,j,"provider_poll",{"scenes":results}); c.commit(); c.close()
+        return {"status":"clips_ready" if rows and remaining==0 else "generating","scenes":results}
+    @router.get("/api/gemini/jobs/{j}/scenes/{scene}/download")
+    def download_scene(j:str,scene:int,authorization:str|None=Header(default=None)):
+        auth(authorization); c=db(); row=c.execute("SELECT output_path,status FROM gemini_scenes WHERE job_id=? AND scene=?",(j,scene)).fetchone(); c.close()
+        if not row or row["status"]!="completed" or not row["output_path"]: raise HTTPException(404,"Completed scene MP4 not available")
+        from fastapi.responses import FileResponse
+        path=Path(row["output_path"])
+        if not path.exists(): raise HTTPException(404,"Scene file missing from host storage")
+        return FileResponse(path,media_type="video/mp4",filename=f"scene_{scene:02d}.mp4")
     return router
