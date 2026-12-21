@@ -53,18 +53,27 @@ async function approve(){try{show('qa',await call('/api/gemini/jobs/'+jobId+'/ap
 def control_db():
  c=sqlite3.connect(DB); c.row_factory=sqlite3.Row
  c.execute("CREATE TABLE IF NOT EXISTS analytics_snapshots(id INTEGER PRIMARY KEY,source TEXT,period_start TEXT,period_end TEXT,payload TEXT,captured_at TEXT)")
+ c.execute("CREATE TABLE IF NOT EXISTS analytics_sync_audit(id INTEGER PRIMARY KEY,source TEXT,channel_id TEXT,period_start TEXT,period_end TEXT,status TEXT,details TEXT,captured_at TEXT)")
  c.commit(); return c
 
 @app.post("/api/control-room/analytics")
 def save_analytics_snapshot(payload:dict,authorization:str|None=Header(default=None)):
  auth(authorization)
  if payload.get("channel_id")!="UCcVTqiJwpRyEkHDGUTv0hhg": raise HTTPException(400,"Snapshot must belong to the ASAI channel")
+ source=payload.get("source","Metricool MCP")
+ if source not in ("Metricool MCP","Metricool"): raise HTTPException(400,"Source must be Metricool MCP")
+ period_start=payload.get("period_start"); period_end=payload.get("period_end")
+ if not isinstance(period_start,str) or not isinstance(period_end,str) or not period_start or not period_end: raise HTTPException(400,"period_start and period_end are required")
  metrics=payload.get("metrics")
  if not isinstance(metrics,dict) or not metrics: raise HTTPException(400,"metrics object required")
  for k,v in metrics.items():
   if not isinstance(k,str) or not isinstance(v,(int,float,str,list,dict,type(None))): raise HTTPException(400,"Unsupported metric value")
- c=control_db(); c.execute("INSERT INTO analytics_snapshots(source,period_start,period_end,payload,captured_at) VALUES(?,?,?,?,?)",(payload.get("source","Metricool"),payload.get("period_start"),payload.get("period_end"),json.dumps(metrics),datetime.now(timezone.utc).isoformat())); c.commit(); c.close()
- return {"status":"stored","source":payload.get("source","Metricool"),"captured_at":datetime.now(timezone.utc).isoformat()}
+ captured_at=datetime.now(timezone.utc).isoformat()
+ c=control_db()
+ c.execute("INSERT INTO analytics_snapshots(source,period_start,period_end,payload,captured_at) VALUES(?,?,?,?,?)",(source,period_start,period_end,json.dumps(metrics),captured_at))
+ c.execute("INSERT INTO analytics_sync_audit(source,channel_id,period_start,period_end,status,details,captured_at) VALUES(?,?,?,?,?,?,?)",(source,payload["channel_id"],period_start,period_end,"stored",json.dumps({"metric_keys":list(metrics.keys()),"quality":payload.get("quality","unassessed")}),captured_at))
+ c.commit(); c.close()
+ return {"status":"stored","source":source,"channel_id":payload["channel_id"],"period":{"from":period_start,"to":period_end},"metric_count":len(metrics),"captured_at":captured_at,"quality":payload.get("quality","unassessed")}
 
 @app.get("/api/control-room/summary")
 def control_room_summary(authorization:str|None=Header(default=None)):
@@ -81,7 +90,7 @@ def control_room_summary(authorization:str|None=Header(default=None)):
  try: irissa_events=irissa.list_events(limit=15)
  except Exception: irissa_events=[]
  c.close()
- return {"channel":{"name":"ASAI Infotainment","id":"UCcVTqiJwpRyEkHDGUTv0hhg"},"analytics":{"connected_in_chat_workspace":True,"runtime_sync":"not_configured","last_snapshot":json.loads(latest["payload"]) if latest else None,"captured_at":latest["captured_at"] if latest else None,"period":{"from":latest["period_start"],"to":latest["period_end"]} if latest else None},"pipeline":{"production_jobs":jobs,"gemini_jobs":gemini,"recent_audit":events,"irissa_events":irissa_events},"policy":{"video_generation":"manual_free_only","paid_api_calls":False,"public_publish_requires_per_video_approval":True}}
+ return {"channel":{"name":"ASAI Infotainment","id":"UCcVTqiJwpRyEkHDGUTv0hhg"},"analytics":{"connected_in_chat_workspace":True,"runtime_sync":"chatgpt_mcp_handoff","last_snapshot":json.loads(latest["payload"]) if latest else None,"captured_at":latest["captured_at"] if latest else None,"period":{"from":latest["period_start"],"to":latest["period_end"]} if latest else None},"pipeline":{"production_jobs":jobs,"gemini_jobs":gemini,"recent_audit":events,"irissa_events":irissa_events},"policy":{"video_generation":"manual_free_only","paid_api_calls":False,"public_publish_requires_per_video_approval":True}}
 
 @app.get("/control-room",response_class=HTMLResponse)
 def unified_control_room():
@@ -91,10 +100,10 @@ def unified_control_room():
 <div class=card><b>Secure access</b><input id=token type=password placeholder='ENGINE_ADMIN_TOKEN'><button onclick=refresh()>Refresh pipeline</button><pre id=state>Enter the engine token and refresh.</pre></div>
 <div class=grid><div class=card><b>1 · Analytics</b><p id=analytics>Waiting for analytics snapshot</p><a href='https://app.metricool.com/' target=_blank>Open Metricool</a></div><div class=card><b>2 · Intelligence</b><p>IRISSA event stream and content signals</p><a href='/evolution'>Open evolution map</a></div><div class=card><b>3 · Editorial</b><p>Prepare scripts and scene plans.</p><a href='/manual-gemini'>Open free Gemini Studio</a></div><div class=card><b>4 · Production</b><p>Manual free Gemini clips, uploads and assembly.</p><a href='/manual-gemini'>Open production studio</a></div><div class=card><b>5 · QA & approval</b><p>Inspect assembled output and approve each video.</p></div><div class=card><b>6 · Publishing</b><p>Approved videos upload privately through the existing YouTube route.</p><a href='https://studio.youtube.com/' target=_blank>Open YouTube Studio</a></div></div>
 <div class=card><b>Pipeline queue</b><pre id=queue>No jobs loaded.</pre></div>
-<div class=card><b>Analytics handoff</b><p class=muted>Metricool is connected to ChatGPT, but its credentials are not connected to this Render service. Export or pass an authorized snapshot here through the API; the dashboard will label its capture time and reporting period.</p><pre>POST /api/control-room/analytics</pre><p class=muted>Expected JSON: channel_id, source, period_start, period_end, metrics.</p></div>
+<div class=card><b>Analytics sync · Metricool MCP</b><p class=muted>Run Metricool analytics in ChatGPT, then paste the verified ASAI snapshot JSON below. This ChatGPT-mediated handoff stores the snapshot in IRISSA; it is not an unattended Render-to-Metricool connection.</p><textarea id=syncpayload placeholder='Paste snapshot JSON: channel_id, source, period_start, period_end, metrics'></textarea><button onclick=syncAnalytics()>Sync verified snapshot to IRISSA</button><pre id=syncresult></pre></div>
 <script>
 const H=()=>({'Authorization':'Bearer '+token.value});
-async function refresh(){try{let r=await fetch('/api/control-room/summary',{headers:H()}),j=await r.json();if(!r.ok)throw Error(j.detail||'Request failed');analytics.textContent=j.analytics.last_snapshot?('Snapshot captured '+j.analytics.captured_at+' · '+JSON.stringify(j.analytics.last_snapshot)): 'No imported snapshot yet. Metricool is connected in ChatGPT, not directly synced to Render.';queue.textContent=JSON.stringify({policy:j.policy,production_jobs:j.pipeline.production_jobs,gemini_jobs:j.pipeline.gemini_jobs,recent_audit:j.pipeline.recent_audit,irissa_events:j.pipeline.irissa_events},null,2);state.textContent='Control room connected · Analytics sync: '+j.analytics.runtime_sync}catch(e){state.textContent=e.message}}
+async function syncAnalytics(){try{let p=JSON.parse(document.getElementById('syncpayload').value);if(p.channel_id!=='UCcVTqiJwpRyEkHDGUTv0hhg'||!p.metrics)throw Error('Snapshot must include the ASAI channel_id and metrics.');p.source='Metricool MCP';let r=await fetch('/api/control-room/analytics',{method:'POST',headers:{...H(),'Content-Type':'application/json'},body:JSON.stringify(p)}),j=await r.json();if(!r.ok)throw Error(j.detail||'Sync failed');document.getElementById('syncresult').textContent=JSON.stringify(j,null,2);await refresh()}catch(e){document.getElementById('syncresult').textContent=e.message}}\nasync function refresh(){try{let r=await fetch('/api/control-room/summary',{headers:H()}),j=await r.json();if(!r.ok)throw Error(j.detail||'Request failed');analytics.textContent=j.analytics.last_snapshot?('Snapshot captured '+j.analytics.captured_at+' · Period '+JSON.stringify(j.analytics.period)+' · '+JSON.stringify(j.analytics.last_snapshot)): 'No imported snapshot yet. Run Metricool MCP in ChatGPT and paste the verified snapshot below.';queue.textContent=JSON.stringify({policy:j.policy,production_jobs:j.pipeline.production_jobs,gemini_jobs:j.pipeline.gemini_jobs,recent_audit:j.pipeline.recent_audit,irissa_events:j.pipeline.irissa_events},null,2);state.textContent='Control room connected · Analytics sync: '+j.analytics.runtime_sync}catch(e){state.textContent=e.message}}
 </script>"""
 @app.get("/control-room",response_class=HTMLResponse)
 def control_room():
