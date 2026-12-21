@@ -93,7 +93,7 @@ def router_factory(auth_fn, db_path, media_dir):
             old=c.execute("SELECT status,interaction_id FROM gemini_scenes WHERE job_id=? AND scene=?",(j,s["scene"])).fetchone()
             if old:
                 output.append({"scene":s["scene"],"status":old["status"],"interaction_id":old["interaction_id"]}); continue
-            c.execute("INSERT INTO gemini_scenes VALUES(?,?,?,'submitting',NULL,NULL)",(j,s["scene"],idem)); c.commit()
+            c.execute("INSERT INTO gemini_scenes(job_id,scene,idem,status,interaction_id,error,output_path) VALUES(?,?,?,'submitting',NULL,NULL,NULL)",(j,s["scene"],idem)); c.commit()
             body={"model":q["model"],"background":True,"store":True,"input":[{"type":"user_input","content":[{"type":"text","text":s["prompt"]}]}],"response_format":[{"type":"video","delivery":"inline","aspect_ratio":"9:16","resolution":"720p","duration":str(s["duration_seconds"])+"s"}],"generation_config":{"video_config":{"task":"text_to_video"}}}
             try:
                 resp=requests.post(f"https://aiplatform.googleapis.com/v1beta1/projects/{project}/locations/global/interactions",headers={"Authorization":"Bearer "+creds.token},json=body,timeout=90); resp.raise_for_status(); data=resp.json()
