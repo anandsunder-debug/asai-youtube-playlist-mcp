@@ -65,8 +65,8 @@ def router_factory(admin_auth, db_path):
 <textarea id=conflict placeholder='Conflict / escalation'></textarea>
 <textarea id=twist placeholder='Unexpected reversal'></textarea>
 <textarea id=punchline placeholder='Final punchline'></textarea>
-<button onclick=generate()>Generate and save script</button></section><section><b>Saved script</b><pre id=out>Complete the brief to generate a draft.</pre></section>
-<script>async function generate(){let p={title:title.value,lead_character:lead.value,foil_character:foil.value,language:language.value,target_seconds:Number(seconds.value),premise:premise.value,conflict:conflict.value,twist:twist.value,punchline:punchline.value};try{let r=await fetch('/api/irissa/scripts/generate',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token.value},body:JSON.stringify(p)});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));out.textContent=j.script_text+'\\n\\nSTATUS: '+j.status+'\\nSCRIPT ID: '+j.id+'\\n\\n'+JSON.stringify(j.production_notes,null,2);if(navigator.clipboard)await navigator.clipboard.writeText(j.script_text)}catch(e){out.textContent=e.message}}</script>"""
+<button onclick=generate()>Generate and save script</button></section><section><b>Saved script</b><pre id=out>Complete the brief to generate a draft.</pre><button id=queuebtn disabled onclick=sendToProduction()>Send this script to production queue</button><pre id=queueout></pre></section>
+<script>let currentScriptId=null;const headers=()=>({'Content-Type':'application/json','Authorization':'Bearer '+token.value});async function generate(){let p={title:title.value,lead_character:lead.value,foil_character:foil.value,language:language.value,target_seconds:Number(seconds.value),premise:premise.value,conflict:conflict.value,twist:twist.value,punchline:punchline.value};try{queuebtn.disabled=true;queueout.textContent='';let r=await fetch('/api/irissa/scripts/generate',{method:'POST',headers:headers(),body:JSON.stringify(p)});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));currentScriptId=j.id;queuebtn.disabled=false;out.textContent=j.script_text+'\\n\\nSTATUS: '+j.status+'\\nSCRIPT ID: '+j.id+'\\n\\n'+JSON.stringify(j.production_notes,null,2);if(navigator.clipboard)await navigator.clipboard.writeText(j.script_text)}catch(e){out.textContent=e.message}}async function sendToProduction(){if(!currentScriptId)return;try{queuebtn.disabled=true;let r=await fetch('/api/irissa/scripts/'+currentScriptId+'/send-to-production',{method:'POST',headers:headers(),body:'{}'});let j=await r.json();if(!r.ok)throw Error(j.detail||JSON.stringify(j));queueout.textContent=JSON.stringify(j,null,2)+'\\n\\nThis queue uses the free CPU text-card renderer (silent; not character animation). Review the final render before approval.'}catch(e){queueout.textContent=e.message;queuebtn.disabled=false}}</script>"""
     @router.post("/api/irissa/scripts/generate")
     def generate(payload:dict,authorization:str|None=Header(default=None)):
         admin_auth(authorization); result=compose(payload); sid=str(uuid.uuid4())
@@ -77,6 +77,77 @@ def router_factory(admin_auth, db_path):
         c.execute("INSERT INTO irissa_script_audit(script_id,event,details,at) VALUES(?,?,?,?)",
           (sid,"script_generated",json.dumps({"generator":result["generator"],"scene_count":len(result["scenes"])}),now))
         c.commit(); c.close(); return record
+    @router.post("/api/irissa/scripts/{script_id}/send-to-production")
+    def send_to_production(script_id:str,authorization:str|None=Header(default=None)):
+        """Idempotently bridge a saved IRISSA script into the existing free worker queue."""
+        admin_auth(authorization)
+        c=connect()
+        row=c.execute("SELECT payload FROM irissa_scripts WHERE id=?",(script_id,)).fetchone()
+        if not row:
+            c.close()
+            raise HTTPException(404,"Script not found")
+        script=json.loads(row["payload"])
+        existing=c.execute("SELECT details FROM irissa_script_audit WHERE script_id=? AND event='production_queued' ORDER BY id DESC LIMIT 1",(script_id,)).fetchone()
+        if existing:
+            details=json.loads(existing["details"])
+            c.close()
+            return {**details,"status":"already_queued","idempotent":True}
+        c.execute("""CREATE TABLE IF NOT EXISTS automated_production_jobs (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
+            language TEXT NOT NULL, script TEXT NOT NULL, character_bible TEXT NOT NULL,
+            target_seconds INTEGER NOT NULL, status TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            final_path TEXT, final_sha256 TEXT, qa_json TEXT, approved_at TEXT,
+            approval_sha256 TEXT, uploaded_video_id TEXT)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS free_worker_tasks (
+            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, scene INTEGER NOT NULL,
+            prompt TEXT NOT NULL, status TEXT NOT NULL, worker_id TEXT,
+            output_path TEXT, error TEXT, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL, UNIQUE(job_id, scene))""")
+        job_id=str(uuid.uuid4())
+        now=datetime.now(timezone.utc).isoformat()
+        scenes=script.get("scenes",[])
+        if not scenes or len(scenes)>12:
+            c.close()
+            raise HTTPException(409,"Script has no valid scene plan")
+        lines=[]
+        for scene in scenes:
+            dialogue=" ".join(f"{d['character']}: {d['line']}" for d in scene.get("dialogue",[]))
+            lines.append(f"{scene.get('name','Scene')} — {scene.get('visual','')} — {dialogue}")
+        script_text="\\n".join(lines)
+        character_bible="Lead: "+str(scenes[0].get("dialogue",[{"character":"Mallanna"}])[0].get("character","Mallanna"))+"; maintain consistent characters and wardrobe."
+        requested_seconds=int(script.get("target_seconds",24))
+        # Current free worker renders a fixed 6-second silent text-card per scene.
+        render_seconds=6*len(scenes)
+        description=(f"IRISSA script {script_id}. Requested duration: {requested_seconds}s. "
+                     f"Current renderer output: {render_seconds}s of silent text-led cards.")
+        c.execute("""INSERT INTO automated_production_jobs
+            (id,title,description,language,script,character_bible,target_seconds,status,
+             created_at,updated_at,final_path,final_sha256,qa_json,approved_at,approval_sha256,uploaded_video_id)
+            VALUES(?,?,?,?,?,?,?,'queued',?,?,NULL,NULL,NULL,NULL,NULL,NULL)""",
+            (job_id,script.get("title","ASAI video"),description,script.get("language","Telugu"),
+             script_text,character_bible,render_seconds,now,now))
+        task_ids=[]
+        for scene in scenes:
+            dialogue=" ".join(f"{d['character']}: {d['line']}" for d in scene.get("dialogue",[]))
+            prompt=f"{scene.get('name','Scene')}. Visual: {scene.get('visual','')}. Dialogue: {dialogue}. Language: {script.get('language','Telugu')}. Render as a readable ASAI text-led scene card; no character animation or spoken audio is available in this worker."
+            task_id=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{job_id}:{scene['scene']}:{prompt}"))
+            c.execute("""INSERT INTO free_worker_tasks
+                (id,job_id,scene,prompt,status,worker_id,output_path,error,created_at,updated_at)
+                VALUES(?,?,?,?,'queued',NULL,NULL,NULL,?,?)""",
+                (task_id,job_id,scene["scene"],prompt,now,now))
+            task_ids.append(task_id)
+        details={"job_id":job_id,"script_id":script_id,"scene_count":len(scenes),
+                 "task_ids":task_ids,"renderer":"self_hosted_cpu_text_cards",
+                 "expected_duration_seconds":render_seconds,"audio":"silent",
+                 "status":"queued","approval_required":True}
+        c.execute("UPDATE irissa_scripts SET status='PRODUCTION_QUEUED' WHERE id=?",(script_id,))
+        c.execute("INSERT INTO irissa_script_audit(script_id,event,details,at) VALUES(?,?,?,?)",
+                  (script_id,"production_queued",json.dumps(details),now))
+        c.commit()
+        c.close()
+        return details
+
     @router.get("/api/irissa/scripts")
     def list_scripts(limit:int=20,authorization:str|None=Header(default=None)):
         admin_auth(authorization)
