@@ -1,5 +1,5 @@
 """Fail-closed Gemini script-to-video integration. Disabled unless explicitly enabled."""
-import os, json, uuid, hashlib, sqlite3, base64
+import os, json, uuid, hashlib, sqlite3, base64, subprocess, shutil
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from fastapi import APIRouter, Header, HTTPException
@@ -154,4 +154,31 @@ def router_factory(auth_fn, db_path, media_dir):
         path=Path(row["output_path"])
         if not path.exists(): raise HTTPException(404,"Scene file missing from host storage")
         return FileResponse(path,media_type="video/mp4",filename=f"scene_{scene:02d}.mp4")
+    @router.post("/api/gemini/jobs/{j}/assemble")
+    def assemble(j:str,authorization:str|None=Header(default=None)):
+        auth(authorization)
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"): raise HTTPException(503,"FFmpeg/ffprobe unavailable")
+        c=db(); r=job(c,j); scenes=c.execute("SELECT * FROM gemini_scenes WHERE job_id=? ORDER BY scene",(j,)).fetchall()
+        expected=len(json.loads(r["scenes"]))
+        if len(scenes)!=expected or any(x["status"]!="completed" or not x["output_path"] for x in scenes):
+            raise HTTPException(409,"All generated scenes must be completed before assembly")
+        folder=Path(media_dir).resolve()/"gemini"/j; listing=folder/"concat.txt"
+        listing.write_text("\n".join("file '"+Path(x["output_path"]).name+"'" for x in scenes),encoding="utf-8")
+        output=folder/"final.mp4"
+        p=subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(listing),"-c:v","libx264","-c:a","aac","-movflags","+faststart",str(output)],capture_output=True,text=True,timeout=900)
+        if p.returncode: raise HTTPException(422,"FFmpeg assembly failed: "+p.stderr[-500:])
+        probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type,width,height","-of","json",str(output)],capture_output=True,text=True,timeout=60)
+        try:
+            meta=json.loads(probe.stdout); streams=meta["streams"]; duration=float(meta["format"]["duration"])
+            video=next(x for x in streams if x["codec_type"]=="video")
+            if not (video["height"]>video["width"] and duration>0): raise ValueError("not portrait or zero duration")
+        except Exception as e: raise HTTPException(422,"Final video QA failed: "+str(e))
+        c.execute("UPDATE gemini_jobs SET status='assembled' WHERE id=?",(j,)); log(c,j,"assembled",{"duration_seconds":duration,"width":video["width"],"height":video["height"],"bytes":output.stat().st_size}); c.commit(); c.close()
+        return {"status":"assembled","duration_seconds":duration,"width":video["width"],"height":video["height"],"preview_url":f"/api/gemini/jobs/{j}/preview","release_approval_required":True}
+    @router.get("/api/gemini/jobs/{j}/preview")
+    def preview(j:str,authorization:str|None=Header(default=None)):
+        auth(authorization); path=Path(media_dir).resolve()/"gemini"/j/"final.mp4"
+        if not path.exists(): raise HTTPException(404,"Assembled preview not found")
+        from fastapi.responses import FileResponse
+        return FileResponse(path,media_type="video/mp4",filename="ASAI-Gemini-preview.mp4")
     return router
