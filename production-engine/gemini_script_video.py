@@ -1,0 +1,111 @@
+"""Fail-closed Gemini script-to-video integration. Disabled unless explicitly enabled."""
+import os, json, uuid, hashlib, sqlite3
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from fastapi import APIRouter, Header, HTTPException
+import requests
+from google.auth import default as google_auth_default
+from google.auth.transport.requests import Request as GoogleAuthRequest
+
+MODEL="gemini-omni-1.2-flash"
+PRICE_KEY="GEMINI_VIDEO_PRICE_PER_SECOND_USD"
+MAX_KEY="GEMINI_VIDEO_MAX_COST_USD"
+def now(): return datetime.now(timezone.utc).isoformat()
+def digest(x): return hashlib.sha256(json.dumps(x,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+def compile_script(script, language="Telugu", character_bible="", target_seconds=30):
+    if not isinstance(script,str) or not script.strip() or len(script)>20000: raise ValueError("script must be 1–20,000 characters")
+    paragraphs=[p.strip() for p in script.split("\n") if p.strip()]
+    if not paragraphs: raise ValueError("script is empty")
+    if not 6<=int(target_seconds)<=180: raise ValueError("target_seconds must be 6–180")
+    if len(paragraphs)>12: raise ValueError("maximum 12 scenes; combine dialogue paragraphs")
+    base,rem=divmod(int(target_seconds),len(paragraphs))
+    scenes=[]
+    for i,p in enumerate(paragraphs):
+        seconds=max(3,min(15,base+(i<rem)))
+        prompt=(f"Realistic cinematic Telugu {language} comedy, vertical 9:16. Character continuity: {character_bible or 'same lead character, face and wardrobe throughout'}. "
+                f"Scene {i+1}. Perform this exact dialogue with natural expression and accurate lip sync: {p}. "
+                "Natural movement, realistic lighting, clear dialogue audio, no extra dialogue, no text overlays.")
+        scenes.append({"scene":i+1,"dialogue":p,"duration_seconds":seconds,"prompt":prompt})
+    return scenes
+
+def router_factory(auth_fn, db_path, media_dir):
+    router=APIRouter()
+    def db():
+        c=sqlite3.connect(db_path); c.row_factory=sqlite3.Row
+        c.execute("""CREATE TABLE IF NOT EXISTS gemini_jobs(id TEXT PRIMARY KEY,title TEXT,script TEXT,scenes TEXT,script_hash TEXT,scene_hash TEXT,status TEXT,quote TEXT,approval_hash TEXT,approved_at TEXT,created_at TEXT)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS gemini_scenes(job_id TEXT,scene INTEGER,idem TEXT UNIQUE,status TEXT,interaction_id TEXT,error TEXT,PRIMARY KEY(job_id,scene))""")
+        c.execute("""CREATE TABLE IF NOT EXISTS gemini_audit(id INTEGER PRIMARY KEY,job_id TEXT,event TEXT,details TEXT,at TEXT)""")
+        c.commit(); return c
+    def auth(a): auth_fn(a)
+    def job(c,j):
+        r=c.execute("SELECT * FROM gemini_jobs WHERE id=?",(j,)).fetchone()
+        if not r: raise HTTPException(404,"Job not found")
+        return r
+    def log(c,j,e,d): c.execute("INSERT INTO gemini_audit(job_id,event,details,at) VALUES(?,?,?,?)",(j,e,json.dumps(d),now()))
+    @router.post("/api/gemini/jobs")
+    def create(p:dict,authorization:str|None=Header(default=None)):
+        auth(authorization)
+        try: scenes=compile_script(p.get("script"),p.get("language","Telugu"),p.get("character_bible",""),p.get("target_seconds",30))
+        except (ValueError,TypeError) as e: raise HTTPException(400,str(e))
+        j=str(uuid.uuid4()); sh=digest({"script":p["script"],"language":p.get("language","Telugu"),"character_bible":p.get("character_bible","")}); ch=digest(scenes)
+        c=db(); c.execute("INSERT INTO gemini_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)",(j,(p.get("title") or "ASAI video")[:100],p["script"],json.dumps(scenes,ensure_ascii=False),sh,ch,"draft",None,None,None,now())); log(c,j,"script_compiled",{"script_hash":sh,"scene_hash":ch}); c.commit(); c.close()
+        return {"id":j,"status":"draft","script_hash":sh,"scene_hash":ch,"scenes":scenes}
+    @router.post("/api/gemini/jobs/{j}/quote")
+    def quote(j:str,authorization:str|None=Header(default=None)):
+        auth(authorization); c=db(); r=job(c,j); scenes=json.loads(r["scenes"])
+        try: price=float(os.environ[PRICE_KEY]); ceiling=float(os.environ[MAX_KEY])
+        except (KeyError,ValueError): raise HTTPException(503,"Quote blocked: operator must configure verified price and hard cost ceiling")
+        if price<=0 or ceiling<=0: raise HTTPException(503,"Invalid price or ceiling")
+        seconds=sum(s["duration_seconds"] for s in scenes); cost=round(seconds*price,4)
+        if cost>ceiling: raise HTTPException(402,"Quote exceeds configured maximum spend")
+        q={"model":os.getenv("GEMINI_VIDEO_MODEL",MODEL),"seconds":seconds,"resolution":"720p","aspect_ratio":"9:16","price_per_second_usd":price,"estimated_cost_usd":cost,"max_cost_usd":ceiling,"currency":"USD","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=30)).isoformat()}
+        ah=digest({"script_hash":r["script_hash"],"scene_hash":r["scene_hash"],"quote":q}); q["approval_hash"]=ah
+        c.execute("UPDATE gemini_jobs SET quote=?,approval_hash=?,approved_at=NULL,status='quoted' WHERE id=?",(json.dumps(q),ah,j)); log(c,j,"quote_created",q); c.commit(); c.close(); return q
+    @router.post("/api/gemini/jobs/{j}/approve")
+    def approve(j:str,p:dict,authorization:str|None=Header(default=None)):
+        auth(authorization); c=db(); r=job(c,j)
+        if not r["quote"]: raise HTTPException(409,"Quote first")
+        q=json.loads(r["quote"])
+        if datetime.fromisoformat(q["expires_at"])<=datetime.now(timezone.utc): raise HTTPException(409,"Quote expired")
+        if p.get("approval_hash")!=r["approval_hash"] or p.get("max_cost_usd")!=q["max_cost_usd"]: raise HTTPException(409,"Approval must match exact script, scene plan and ceiling")
+        c.execute("UPDATE gemini_jobs SET approved_at=?,status='approved' WHERE id=?",(now(),j)); log(c,j,"cost_approved",{"approval_hash":r["approval_hash"],"max_cost_usd":q["max_cost_usd"]}); c.commit(); c.close()
+        return {"status":"approved","approval_hash":r["approval_hash"]}
+    @router.post("/api/gemini/jobs/{j}/generate")
+    def generate(j:str,authorization:str|None=Header(default=None)):
+        auth(authorization)
+        if os.getenv("GEMINI_VIDEO_ENABLED","false").lower()!="true": raise HTTPException(423,"Generation disabled; no provider call made")
+        project=os.getenv("GEMINI_VERTEX_PROJECT_ID")
+        if not project: raise HTTPException(503,"Vertex project ID missing")
+        c=db(); r=job(c,j)
+        if r["status"]!="approved" or not r["approved_at"]: raise HTTPException(403,"Exact cost approval required")
+        q=json.loads(r["quote"])
+        if datetime.fromisoformat(q["expires_at"])<=datetime.now(timezone.utc): raise HTTPException(409,"Quote expired")
+        if q["model"]!=os.getenv("GEMINI_VIDEO_MODEL",MODEL): raise HTTPException(409,"Model changed after approval")
+        try:
+            creds,_=google_auth_default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+            if not creds.valid: creds.refresh(GoogleAuthRequest())
+        except Exception: raise HTTPException(503,"Google Cloud ADC credentials unavailable")
+        output=[]
+        for s in json.loads(r["scenes"]):
+            idem=digest({"job":j,"scene":s["scene"],"scene_hash":r["scene_hash"],"model":q["model"]})
+            old=c.execute("SELECT status,interaction_id FROM gemini_scenes WHERE job_id=? AND scene=?",(j,s["scene"])).fetchone()
+            if old:
+                output.append({"scene":s["scene"],"status":old["status"],"interaction_id":old["interaction_id"]}); continue
+            c.execute("INSERT INTO gemini_scenes VALUES(?,?,?,'submitting',NULL,NULL)",(j,s["scene"],idem)); c.commit()
+            body={"model":q["model"],"background":True,"store":True,"input":[{"type":"user_input","content":[{"type":"text","text":s["prompt"]}]}],"response_format":[{"type":"video","delivery":"inline","aspect_ratio":"9:16","resolution":"720p","duration":str(s["duration_seconds"])+"s"}],"generation_config":{"video_config":{"task":"text_to_video"}}}
+            try:
+                resp=requests.post(f"https://aiplatform.googleapis.com/v1beta1/projects/{project}/locations/global/interactions",headers={"Authorization":"Bearer "+creds.token},json=body,timeout=90); resp.raise_for_status(); data=resp.json()
+                if not data.get("id"): raise RuntimeError("provider response missing interaction ID")
+                c.execute("UPDATE gemini_scenes SET status=?,interaction_id=? WHERE job_id=? AND scene=?",(data.get("status","in_progress"),data["id"],j,s["scene"])); log(c,j,"scene_submitted",{"scene":s["scene"],"interaction_id":data["id"]}); c.commit()
+                output.append({"scene":s["scene"],"status":data.get("status"),"interaction_id":data["id"]})
+            except Exception as e:
+                c.execute("UPDATE gemini_scenes SET status='submission_unknown',error=? WHERE job_id=? AND scene=?",(str(e)[:400],j,s["scene"])); log(c,j,"submission_unknown",{"scene":s["scene"]}); c.commit(); c.close()
+                raise HTTPException(502,"Submission outcome unknown. Reconcile with provider before any retry.")
+        c.execute("UPDATE gemini_jobs SET status='generating' WHERE id=?",(j,)); c.commit(); c.close()
+        return {"status":"generating","scenes":output}
+    @router.get("/api/gemini/jobs/{j}")
+    def status(j:str,authorization:str|None=Header(default=None)):
+        auth(authorization); c=db(); r=job(c,j); ss=c.execute("SELECT scene,status,interaction_id,error FROM gemini_scenes WHERE job_id=? ORDER BY scene",(j,)).fetchall(); c.close()
+        return {"id":j,"status":r["status"],"scenes":[dict(x) for x in ss],"note":"Generation operations are submitted; polling/download/assembly QA remains a follow-on integration."}
+    return router
