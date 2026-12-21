@@ -38,6 +38,9 @@ Configure `FREE_WORKER_TOKEN` as a long random secret in the Render service. Kee
 
 - `GET /api/free-worker/capability` — reports whether a worker token is configured.
 - `POST /api/free-worker/tasks` — admin-authenticated enqueue of scene prompts for a job.
+- `POST /api/free-worker/render-script` — split a script into 1–12 queued text-card scenes.
+- `POST /api/free-worker/jobs/{job_id}/assemble` — assemble completed scenes and run portrait/audio-stream QA.
+- `GET /api/free-worker/jobs/{job_id}/preview` — inspect the assembled MP4.
 - `POST /api/free-worker/claim` — worker-authenticated lease of the next scene task.
 - `POST /api/free-worker/tasks/{task_id}/complete` — worker returns a portrait MP4; ffprobe validates it.
 - `GET /api/free-worker/jobs/{job_id}` — admin-authenticated task status.
@@ -63,7 +66,7 @@ export FREE_WORKER_TOKEN="YOUR_WORKER_SECRET"
 python free_cpu_worker.py
 ```
 
-The worker polls the authenticated free-worker queue, renders each scene as a 9:16 text card, adds a silent AAC track, and returns an MP4 for server-side ffprobe validation. Use `python free_cpu_worker.py --once` for a one-task smoke test. Keep tokens in environment variables or a secret manager; never commit them.
+Submit scene lines to `/api/free-worker/render-script`; the worker polls the authenticated queue, renders each scene as a 9:16 text card, adds a silent AAC track, and returns an MP4 for server-side ffprobe validation. Then call the assemble endpoint and inspect the preview. Use `python free_cpu_worker.py --once` for a one-task smoke test. Keep tokens in environment variables or a secret manager; never commit them.
 
 The Render free web service does not provide a persistent worker process or durable filesystem guarantee. A worker must be run on an always-on machine you control for unattended operation. Do not claim the production pipeline is live until the capability endpoint reports a configured worker and an end-to-end render test succeeds.
 
