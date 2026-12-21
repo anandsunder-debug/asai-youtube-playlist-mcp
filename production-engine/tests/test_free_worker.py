@@ -92,6 +92,20 @@ class FreeWorkerWorkflowTests(unittest.TestCase):
         self.assertEqual(after.json()["scenes"][0]["status"], "running")
         self.assertFalse(after.json()["complete"])
 
+    def test_script_queues_free_cpu_scene_cards(self):
+        response = self.client.post(
+            "/api/free-worker/render-script",
+            headers=self.admin,
+            json={"job_id": "script-test", "scenes": ["మల్లన్నా! ఫైనల్ చూశావా?", "రిమోట్ ఎవరి చేతిలో ఉందో వాళ్లకే!"]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["pending"], 2)
+        self.assertFalse(body["paid_generation"])
+        self.assertEqual(body["renderer"], "self_hosted_cpu_text_cards")
+        status = self.client.get("/api/free-worker/jobs/script-test", headers=self.admin)
+        self.assertEqual(len(status.json()["scenes"]), 2)
+
     def test_admin_auth_is_required_for_enqueue_and_status(self):
         payload = {"job_id": "auth-test", "scenes": [
             {"scene": 1, "prompt": "No render"}

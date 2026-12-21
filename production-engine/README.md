@@ -1,9 +1,13 @@
 # ASAI–IRISSA Production Engine (MVP)
 
-Mobile-first workflow: create job → upload Gemini-generated scene clips → validate ordered scenes → FFmpeg assembly → preview → explicit per-video approval → YouTube private upload.
+Free-only workflow: discover and draft content → queue scenes → self-hosted CPU renderer → FFmpeg MP4 validation → preview → explicit per-video approval → YouTube private upload.
 
-## Important generation boundary
-The current workflow does **not** remotely control the Gemini Android app. Gemini clip generation remains a manual mobile step until an authorized, supported video-generation API/provider is configured. This engine automates the workflow after clips are exported and uploaded.
+## Generation policy
+- vidIQ is analytics/SEO research only. It is never called for script, image, voice, clip, or video generation.
+- Hosted paid video-generation APIs are hard-disabled in the Gemini integration.
+- Manual scene generation and manual clip uploads are retired.
+- The included CPU renderer creates portrait, text-led motion cards with Pillow and FFmpeg. It does not create photorealistic characters, lip-sync, or spoken dialogue; its audio track is silent. Do not describe these outputs as AI-generated character videos.
+- No paid credits, paid APIs, or external stock assets are used by this renderer.
 
 ## Deploy
 Deploy this repository as a separate Render Web Service:
@@ -34,6 +38,9 @@ Configure `FREE_WORKER_TOKEN` as a long random secret in the Render service. Kee
 
 - `GET /api/free-worker/capability` — reports whether a worker token is configured.
 - `POST /api/free-worker/tasks` — admin-authenticated enqueue of scene prompts for a job.
+- `POST /api/free-worker/render-script` — split a script into 1–12 queued text-card scenes.
+- `POST /api/free-worker/jobs/{job_id}/assemble` — assemble completed scenes and run portrait/audio-stream QA.
+- `GET /api/free-worker/jobs/{job_id}/preview` — inspect the assembled MP4.
 - `POST /api/free-worker/claim` — worker-authenticated lease of the next scene task.
 - `POST /api/free-worker/tasks/{task_id}/complete` — worker returns a portrait MP4; ffprobe validates it.
 - `GET /api/free-worker/jobs/{job_id}` — admin-authenticated task status.
@@ -47,3 +54,25 @@ installed and tested before unattended production can be enabled.
 Render's free web-service filesystem is ephemeral. Do not treat local MP4 outputs
 or SQLite records on that service as durable storage. Do not enable public
 publishing or any paid provider as a fallback.
+
+
+## Self-hosted free CPU worker
+
+Install dependencies from requirements.txt and ensure FFmpeg is installed. Run the worker on a machine you control:
+
+```bash
+export IRISSA_API_URL="https://YOUR-IRISSA-HOST"
+export FREE_WORKER_TOKEN="YOUR_WORKER_SECRET"
+python free_cpu_worker.py
+```
+
+Submit scene lines to `/api/free-worker/render-script`; the worker polls the authenticated queue, renders each scene as a 9:16 text card, adds a silent AAC track, and returns an MP4 for server-side ffprobe validation. Then call the assemble endpoint and inspect the preview. Use `python free_cpu_worker.py --once` for a one-task smoke test. Keep tokens in environment variables or a secret manager; never commit them.
+
+The Render free web service does not provide a persistent worker process or durable filesystem guarantee. A worker must be run on an always-on machine you control for unattended operation. Do not claim the production pipeline is live until the capability endpoint reports a configured worker and an end-to-end render test succeeds.
+
+## Release safeguards
+
+- Per-video approval is required after previewing the exact rendered asset.
+- Upload remains private by default and checks the authenticated ASAI channel.
+- Public visibility, scheduling, playlist edits, and channel settings remain separate approvals.
+- Render free-tier storage is ephemeral; treat local jobs/media as temporary until durable storage is configured.

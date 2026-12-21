@@ -65,6 +65,36 @@ def router_factory(admin_auth, db_path, media_dir):
         c.close()
         return {"job_id": job_id, "tasks": created, "pending": queued, "mode": "self_hosted_open_source_only"}
 
+    @router.post("/api/free-worker/render-script")
+    def render_script(payload: dict, authorization: str | None = Header(default=None)):
+        """Turn approved script lines into queued free CPU-renderer scene cards."""
+        admin_auth(authorization)
+        lines = payload.get("scenes")
+        if lines is None and isinstance(payload.get("script"), str):
+            lines = [line.strip() for line in payload["script"].splitlines() if line.strip()]
+        if not isinstance(lines, list) or not lines or len(lines) > 12:
+            raise HTTPException(400, "Provide 1–12 scene lines in scenes or script")
+        if any(not isinstance(line, str) or not line.strip() or len(line) > 1200 for line in lines):
+            raise HTTPException(400, "Each scene must be non-empty text up to 1,200 characters")
+        job_id = str(payload.get("job_id") or uuid.uuid4())
+        scenes = [{"scene": i + 1, "prompt": line.strip()} for i, line in enumerate(lines)]
+        c = connect()
+        stamp = datetime.now(timezone.utc).isoformat()
+        task_ids = []
+        for scene in scenes:
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{job_id}:{scene['scene']}:{scene['prompt']}"))
+            c.execute("""INSERT OR IGNORE INTO free_worker_tasks
+                (id,job_id,scene,prompt,status,worker_id,output_path,error,created_at,updated_at)
+                VALUES(?,?,?,?, 'queued',NULL,NULL,NULL,?,?)""",
+                (task_id, job_id, scene["scene"], scene["prompt"], stamp, stamp))
+            task_ids.append(task_id)
+        c.commit()
+        pending = c.execute("SELECT COUNT(*) FROM free_worker_tasks WHERE job_id=? AND status!='completed'", (job_id,)).fetchone()[0]
+        c.close()
+        return {"job_id": job_id, "tasks": task_ids, "pending": pending,
+                "renderer": "self_hosted_cpu_text_cards", "paid_generation": False,
+                "audio": "silent", "note": "This produces text-led cards, not character animation or spoken dialogue."}
+
     @router.post("/api/free-worker/claim")
     def claim(payload: dict, authorization: str | None = Header(default=None)):
         worker_auth(authorization)
@@ -142,5 +172,58 @@ def router_factory(admin_auth, db_path, media_dir):
         c.close()
         return {"job_id": job_id, "scenes": [dict(x) for x in rows],
                 "complete": bool(rows) and all(x["status"] == "completed" for x in rows)}
+
+    @router.post("/api/free-worker/jobs/{job_id}/assemble")
+    def assemble_job(job_id: str, authorization: str | None = Header(default=None)):
+        admin_auth(authorization)
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            raise HTTPException(503, "FFmpeg and ffprobe are required")
+        c = connect()
+        rows = c.execute("SELECT scene,status,output_path FROM free_worker_tasks WHERE job_id=? ORDER BY scene", (job_id,)).fetchall()
+        if not rows or any(row["status"] != "completed" or not row["output_path"] for row in rows):
+            c.close()
+            raise HTTPException(409, "All scenes must be rendered and validated before assembly")
+        if [row["scene"] for row in rows] != list(range(1, len(rows) + 1)):
+            c.close()
+            raise HTTPException(409, "Scene sequence must be continuous from 1")
+        folder = Path(media_dir).resolve() / "free-worker" / job_id
+        listing = folder / "concat.txt"
+        listing.write_text("\n".join("file '" + Path(row["output_path"]).name + "'" for row in rows), encoding="utf-8")
+        output = folder / "final.mp4"
+        proc = subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
+                               "-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", str(output)],
+                              capture_output=True, text=True, timeout=300)
+        if proc.returncode:
+            c.close()
+            raise HTTPException(422, "FFmpeg assembly failed: " + proc.stderr[-500:])
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height",
+                                "-of", "json", str(output)], capture_output=True, text=True, timeout=45)
+        try:
+            meta = json.loads(probe.stdout)
+            video = next(item for item in meta["streams"] if item["codec_type"] == "video")
+            duration = float(meta["format"]["duration"])
+            if duration <= 0 or video["height"] <= video["width"]:
+                raise ValueError("Output must be a non-empty portrait video")
+            if not any(item["codec_type"] == "audio" for item in meta["streams"]):
+                raise ValueError("Silent AAC track is missing")
+        except Exception as exc:
+            output.unlink(missing_ok=True)
+            c.close()
+            raise HTTPException(422, "Final render QA failed: " + str(exc))
+        c.close()
+        return {"job_id": job_id, "status": "assembled", "scene_count": len(rows),
+                "duration_seconds": duration, "width": video["width"], "height": video["height"],
+                "audio": "silent", "renderer": "self_hosted_cpu_text_cards",
+                "preview_url": f"/api/free-worker/jobs/{job_id}/preview",
+                "release_approval_required": True}
+
+    @router.get("/api/free-worker/jobs/{job_id}/preview")
+    def preview_job(job_id: str, authorization: str | None = Header(default=None)):
+        admin_auth(authorization)
+        path = Path(media_dir).resolve() / "free-worker" / job_id / "final.mp4"
+        if not path.exists():
+            raise HTTPException(404, "Assembled render not found")
+        from fastapi.responses import FileResponse
+        return FileResponse(path, media_type="video/mp4", filename="ASAI-free-render.mp4")
 
     return router
