@@ -173,4 +173,57 @@ def router_factory(admin_auth, db_path, media_dir):
         return {"job_id": job_id, "scenes": [dict(x) for x in rows],
                 "complete": bool(rows) and all(x["status"] == "completed" for x in rows)}
 
+    @router.post("/api/free-worker/jobs/{job_id}/assemble")
+    def assemble_job(job_id: str, authorization: str | None = Header(default=None)):
+        admin_auth(authorization)
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            raise HTTPException(503, "FFmpeg and ffprobe are required")
+        c = connect()
+        rows = c.execute("SELECT scene,status,output_path FROM free_worker_tasks WHERE job_id=? ORDER BY scene", (job_id,)).fetchall()
+        if not rows or any(row["status"] != "completed" or not row["output_path"] for row in rows):
+            c.close()
+            raise HTTPException(409, "All scenes must be rendered and validated before assembly")
+        if [row["scene"] for row in rows] != list(range(1, len(rows) + 1)):
+            c.close()
+            raise HTTPException(409, "Scene sequence must be continuous from 1")
+        folder = Path(media_dir).resolve() / "free-worker" / job_id
+        listing = folder / "concat.txt"
+        listing.write_text("\n".join("file '" + Path(row["output_path"]).name + "'" for row in rows), encoding="utf-8")
+        output = folder / "final.mp4"
+        proc = subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
+                               "-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", str(output)],
+                              capture_output=True, text=True, timeout=300)
+        if proc.returncode:
+            c.close()
+            raise HTTPException(422, "FFmpeg assembly failed: " + proc.stderr[-500:])
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height",
+                                "-of", "json", str(output)], capture_output=True, text=True, timeout=45)
+        try:
+            meta = json.loads(probe.stdout)
+            video = next(item for item in meta["streams"] if item["codec_type"] == "video")
+            duration = float(meta["format"]["duration"])
+            if duration <= 0 or video["height"] <= video["width"]:
+                raise ValueError("Output must be a non-empty portrait video")
+            if not any(item["codec_type"] == "audio" for item in meta["streams"]):
+                raise ValueError("Silent AAC track is missing")
+        except Exception as exc:
+            output.unlink(missing_ok=True)
+            c.close()
+            raise HTTPException(422, "Final render QA failed: " + str(exc))
+        c.close()
+        return {"job_id": job_id, "status": "assembled", "scene_count": len(rows),
+                "duration_seconds": duration, "width": video["width"], "height": video["height"],
+                "audio": "silent", "renderer": "self_hosted_cpu_text_cards",
+                "preview_url": f"/api/free-worker/jobs/{job_id}/preview",
+                "release_approval_required": True}
+
+    @router.get("/api/free-worker/jobs/{job_id}/preview")
+    def preview_job(job_id: str, authorization: str | None = Header(default=None)):
+        admin_auth(authorization)
+        path = Path(media_dir).resolve() / "free-worker" / job_id / "final.mp4"
+        if not path.exists():
+            raise HTTPException(404, "Assembled render not found")
+        from fastapi.responses import FileResponse
+        return FileResponse(path, media_type="video/mp4", filename="ASAI-free-render.mp4")
+
     return router
