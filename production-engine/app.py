@@ -49,6 +49,53 @@ async function assemble(){try{show('qa',await call('/api/gemini/jobs/'+jobId+'/a
 function preview(){if(!jobId)return;window.open('/api/gemini/jobs/'+jobId+'/preview','_blank')}
 async function approve(){try{show('qa',await call('/api/gemini/jobs/'+jobId+'/approve',{method:'POST'}))}catch(e){qa.textContent=e.message}}
 </script>"""
+
+def control_db():
+ c=sqlite3.connect(DB); c.row_factory=sqlite3.Row
+ c.execute("CREATE TABLE IF NOT EXISTS analytics_snapshots(id INTEGER PRIMARY KEY,source TEXT,period_start TEXT,period_end TEXT,payload TEXT,captured_at TEXT)")
+ c.commit(); return c
+
+@app.post("/api/control-room/analytics")
+def save_analytics_snapshot(payload:dict,authorization:str|None=Header(default=None)):
+ auth(authorization)
+ if payload.get("channel_id")!="UCcVTqiJwpRyEkHDGUTv0hhg": raise HTTPException(400,"Snapshot must belong to the ASAI channel")
+ metrics=payload.get("metrics")
+ if not isinstance(metrics,dict) or not metrics: raise HTTPException(400,"metrics object required")
+ for k,v in metrics.items():
+  if not isinstance(k,str) or not isinstance(v,(int,float,str,list,dict,type(None))): raise HTTPException(400,"Unsupported metric value")
+ c=control_db(); c.execute("INSERT INTO analytics_snapshots(source,period_start,period_end,payload,captured_at) VALUES(?,?,?,?,?)",(payload.get("source","Metricool"),payload.get("period_start"),payload.get("period_end"),json.dumps(metrics),datetime.now(timezone.utc).isoformat())); c.commit(); c.close()
+ return {"status":"stored","source":payload.get("source","Metricool"),"captured_at":datetime.now(timezone.utc).isoformat()}
+
+@app.get("/api/control-room/summary")
+def control_room_summary(authorization:str|None=Header(default=None)):
+ auth(authorization); c=control_db()
+ latest=c.execute("SELECT * FROM analytics_snapshots ORDER BY id DESC LIMIT 1").fetchone()
+ try:
+  jobs=[dict(x) for x in c.execute("SELECT id,title,status,created_at,youtube_id FROM jobs ORDER BY created_at DESC LIMIT 30").fetchall()]
+ except sqlite3.OperationalError: jobs=[]
+ try:
+  gemini=[dict(x) for x in c.execute("SELECT id,title,status,created_at FROM gemini_jobs ORDER BY created_at DESC LIMIT 30").fetchall()]
+ except sqlite3.OperationalError: gemini=[]
+ try: events=[dict(x) for x in c.execute("SELECT event,details,at FROM gemini_audit ORDER BY id DESC LIMIT 15").fetchall()]
+ except sqlite3.OperationalError: events=[]
+ try: irissa_events=irissa.list_events(limit=15)
+ except Exception: irissa_events=[]
+ c.close()
+ return {"channel":{"name":"ASAI Infotainment","id":"UCcVTqiJwpRyEkHDGUTv0hhg"},"analytics":{"connected_in_chat_workspace":True,"runtime_sync":"not_configured","last_snapshot":json.loads(latest["payload"]) if latest else None,"captured_at":latest["captured_at"] if latest else None,"period":{"from":latest["period_start"],"to":latest["period_end"]} if latest else None},"pipeline":{"production_jobs":jobs,"gemini_jobs":gemini,"recent_audit":events,"irissa_events":irissa_events},"policy":{"video_generation":"manual_free_only","paid_api_calls":False,"public_publish_requires_per_video_approval":True}}
+
+@app.get("/control-room",response_class=HTMLResponse)
+def unified_control_room():
+ return """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>ASAI IRISSA Control Room</title>
+<style>body{font:15px system-ui;max-width:900px;margin:20px auto;padding:0 14px;background:#f7f7f8;color:#171717}h1{font-size:25px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}.card{background:white;border:1px solid #ddd;border-radius:12px;padding:14px;margin:10px 0}input,button{font:inherit;padding:11px;width:100%;box-sizing:border-box;margin:5px 0}button{background:#171717;color:white;border:0;border-radius:8px}.muted{color:#666;font-size:13px}pre{white-space:pre-wrap;overflow-wrap:anywhere}.stage{border-left:4px solid #777;padding:8px 12px;margin:7px 0;background:white;border-radius:5px}</style>
+<h1>ASAI · IRISSA Control Room</h1><p class=muted>Analytics → intelligence → editorial → production → QA → approval → publishing → learning</p>
+<div class=card><b>Secure access</b><input id=token type=password placeholder='ENGINE_ADMIN_TOKEN'><button onclick=refresh()>Refresh pipeline</button><pre id=state>Enter the engine token and refresh.</pre></div>
+<div class=grid><div class=card><b>1 · Analytics</b><p id=analytics>Waiting for analytics snapshot</p><a href='https://app.metricool.com/' target=_blank>Open Metricool</a></div><div class=card><b>2 · Intelligence</b><p>IRISSA event stream and content signals</p><a href='/evolution'>Open evolution map</a></div><div class=card><b>3 · Editorial</b><p>Prepare scripts and scene plans.</p><a href='/manual-gemini'>Open free Gemini Studio</a></div><div class=card><b>4 · Production</b><p>Manual free Gemini clips, uploads and assembly.</p><a href='/manual-gemini'>Open production studio</a></div><div class=card><b>5 · QA & approval</b><p>Inspect assembled output and approve each video.</p></div><div class=card><b>6 · Publishing</b><p>Approved videos upload privately through the existing YouTube route.</p><a href='https://studio.youtube.com/' target=_blank>Open YouTube Studio</a></div></div>
+<div class=card><b>Pipeline queue</b><pre id=queue>No jobs loaded.</pre></div>
+<div class=card><b>Analytics handoff</b><p class=muted>Metricool is connected to ChatGPT, but its credentials are not connected to this Render service. Export or pass an authorized snapshot here through the API; the dashboard will label its capture time and reporting period.</p><pre>POST /api/control-room/analytics</pre><p class=muted>Expected JSON: channel_id, source, period_start, period_end, metrics.</p></div>
+<script>
+const H=()=>({'Authorization':'Bearer '+token.value});
+async function refresh(){try{let r=await fetch('/api/control-room/summary',{headers:H()}),j=await r.json();if(!r.ok)throw Error(j.detail||'Request failed');analytics.textContent=j.analytics.last_snapshot?('Snapshot captured '+j.analytics.captured_at+' · '+JSON.stringify(j.analytics.last_snapshot)): 'No imported snapshot yet. Metricool is connected in ChatGPT, not directly synced to Render.';queue.textContent=JSON.stringify({policy:j.policy,production_jobs:j.pipeline.production_jobs,gemini_jobs:j.pipeline.gemini_jobs,recent_audit:j.pipeline.recent_audit,irissa_events:j.pipeline.irissa_events},null,2);state.textContent='Control room connected · Analytics sync: '+j.analytics.runtime_sync}catch(e){state.textContent=e.message}}
+</script>"""
 @app.get("/health")
 def health(): return {"status":"ok","engine":"ASAI-IRISSA Production Engine","version":"0.1.0"}
 @app.get("/",response_class=HTMLResponse)
