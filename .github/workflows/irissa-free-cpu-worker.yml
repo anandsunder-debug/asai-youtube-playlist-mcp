@@ -14,26 +14,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
+      - name: Check worker configuration
+        id: config
+        env:
+          IRISSA_API_URL: ${{ vars.IRISSA_API_URL || secrets.IRISSA_API_URL }}
+          FREE_WORKER_TOKEN: ${{ secrets.FREE_WORKER_TOKEN }}
+        run: |
+          if [ -z "$IRISSA_API_URL" ] || [ -z "$FREE_WORKER_TOKEN" ]; then
+            echo "::warning::IRISSA_API_URL and/or FREE_WORKER_TOKEN not configured; skipping."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.config.outputs.configured == 'true'
+        uses: actions/checkout@v4
       - name: Install FFmpeg and fonts
+        if: steps.config.outputs.configured == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core
-      - uses: actions/setup-python@v5
+      - if: steps.config.outputs.configured == 'true'
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Install worker dependencies
+        if: steps.config.outputs.configured == 'true'
         working-directory: production-engine
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Claim and render one queued scene
+        if: steps.config.outputs.configured == 'true'
         working-directory: production-engine
         env:
           IRISSA_API_URL: ${{ vars.IRISSA_API_URL || secrets.IRISSA_API_URL }}
           FREE_WORKER_TOKEN: ${{ secrets.FREE_WORKER_TOKEN }}
           IRISSA_WORKER_ID: github-actions-free-cpu
         run: |
-          test -n "$IRISSA_API_URL"
-          test -n "$FREE_WORKER_TOKEN"
           python free_cpu_worker.py --once
