@@ -3,7 +3,7 @@
 This gateway never calls hosted paid generation APIs. A self-hosted worker with
 its own open-source model can poll for tasks and return rendered MP4 scenes.
 """
-import json, os, sqlite3, uuid, shutil, subprocess
+import json, os, sqlite3, uuid, shutil, subprocess, hashlib
 from pathlib import Path
 from datetime import datetime, timezone
 from fastapi import APIRouter, Header, HTTPException, UploadFile, File, Form
@@ -159,9 +159,55 @@ def router_factory(admin_auth, db_path, media_dir):
         c.commit()
         remaining = c.execute("SELECT COUNT(*) FROM free_worker_tasks WHERE job_id=? AND status!='completed'",
                               (row["job_id"],)).fetchone()[0]
+        auto_assembly = None
+        if remaining == 0:
+            # The final worker completion automatically triggers ordered assembly + QA.
+            ordered = c.execute("SELECT scene,output_path FROM free_worker_tasks WHERE job_id=? ORDER BY scene",
+                                (row["job_id"],)).fetchall()
+            expected = list(range(1, len(ordered) + 1))
+            if [item["scene"] for item in ordered] != expected:
+                c.close()
+                raise HTTPException(409, "Scene sequence is incomplete; automatic assembly stopped")
+            folder = Path(media_dir).resolve() / "free-worker" / row["job_id"]
+            listing = folder / "concat.txt"
+            listing.write_text("\\n".join("file '" + Path(item["output_path"]).name + "'" for item in ordered),
+                               encoding="utf-8")
+            output = folder / "final.mp4"
+            assembled = subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
+                                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                                         "-c:a", "aac", "-movflags", "+faststart", str(output)],
+                                        capture_output=True, text=True, timeout=600)
+            if assembled.returncode:
+                c.close()
+                raise HTTPException(422, "Automatic FFmpeg assembly failed: " + assembled.stderr[-500:])
+            final_probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                "format=duration:stream=codec_type,width,height", "-of", "json", str(output)],
+                capture_output=True, text=True, timeout=45)
+            try:
+                final_meta = json.loads(final_probe.stdout)
+                final_video = next(x for x in final_meta["streams"] if x["codec_type"] == "video")
+                final_duration = float(final_meta["format"]["duration"])
+                has_audio = any(x["codec_type"] == "audio" for x in final_meta["streams"])
+                if final_duration <= 0 or final_video["width"] != 1080 or final_video["height"] != 1920 or not has_audio:
+                    raise ValueError("Expected 1080x1920 portrait video with audio stream and positive duration")
+                digest = hashlib.sha256(output.read_bytes()).hexdigest()
+                qa = {"passed": True, "duration_seconds": final_duration, "width": final_video["width"],
+                      "height": final_video["height"], "audio_stream": has_audio,
+                      "sha256": digest, "scene_count": len(ordered), "renderer": "self_hosted_cpu_text_cards",
+                      "audio_content": "silent"}
+                c.execute("""UPDATE automated_production_jobs SET status='ready_for_review',
+                    final_path=?,final_sha256=?,qa_json=?,updated_at=? WHERE id=?""",
+                    (str(output), digest, json.dumps(qa), stamp, row["job_id"]))
+                auto_assembly = {"status": "assembled", **qa}
+            except Exception as exc:
+                output.unlink(missing_ok=True)
+                c.close()
+                raise HTTPException(422, "Automatic final QA failed: " + str(exc))
+        c.commit()
         c.close()
         return {"task_id": task_id, "status": "completed", "duration_seconds": duration,
-                "width": video["width"], "height": video["height"], "pending": remaining}
+                "width": video["width"], "height": video["height"], "pending": remaining,
+                "automatic_assembly": auto_assembly}
 
     @router.get("/api/free-worker/jobs/{job_id}")
     def job_status(job_id: str, authorization: str | None = Header(default=None)):
