@@ -76,12 +76,12 @@ def router_factory(auth_fn, db_path, media_dir):
         return {"status":"approved","approval_hash":r["approval_hash"]}
     @router.get("/api/gemini/jobs/{j}/prompt-pack")
     def prompt_pack(j:str,authorization:str|None=Header(default=None)):
-        auth(authorization); c=db(); r=job(c,j); c.close()
-        return {"title":r["title"],"scenes":json.loads(r["scenes"]),"instructions":"Generate each scene manually in Gemini using the prompt. Download each clip as MP4, then upload it to the matching scene number. Use only a free tier; do not proceed if Gemini asks for payment or credits."}
+        auth(authorization)
+        raise HTTPException(410, "Manual scene generation retired; use the IRISSA self-hosted renderer.")
     @router.post("/api/gemini/jobs/{j}/manual-upload")
     async def manual_upload(j:str,scene:int=Form(...),file:UploadFile=File(...),authorization:str|None=Header(default=None)):
         auth(authorization)
-        if file.content_type not in ("video/mp4","application/octet-stream"): raise HTTPException(400,"Upload MP4 clips only")
+        raise HTTPException(410, "Manual clip uploads retired under the no-manual-production policy.")
         c=db(); r=job(c,j)
         row=c.execute("SELECT status FROM gemini_scenes WHERE job_id=? AND scene=?",(j,scene)).fetchone()
         if not row: c.close(); raise HTTPException(404,"Scene number not found in script")
@@ -107,7 +107,7 @@ def router_factory(auth_fn, db_path, media_dir):
     @router.post("/api/gemini/jobs/{j}/generate")
     def generate(j:str,authorization:str|None=Header(default=None)):
         auth(authorization)
-        if os.getenv("GEMINI_VIDEO_ENABLED","false").lower()!="true": raise HTTPException(423,"Generation disabled; no provider call made")
+        raise HTTPException(423, "Hosted video generation disabled by ASAI free-only policy.")
         project=os.getenv("GEMINI_VERTEX_PROJECT_ID")
         if not project: raise HTTPException(503,"Vertex project ID missing")
         c=db(); r=job(c,j)
@@ -143,7 +143,9 @@ def router_factory(auth_fn, db_path, media_dir):
         return {"id":j,"status":r["status"],"scenes":[dict(x) for x in ss],"assembled":r["status"]=="assembled","preview_url":f"/api/gemini/jobs/{j}/preview" if r["status"]=="assembled" else None}
     @router.post("/api/gemini/jobs/{j}/poll")
     def poll(j:str,authorization:str|None=Header(default=None)):
-        auth(authorization); project=os.getenv("GEMINI_VERTEX_PROJECT_ID")
+        auth(authorization)
+        raise HTTPException(423, "Hosted generation polling disabled by ASAI free-only policy.")
+        project=os.getenv("GEMINI_VERTEX_PROJECT_ID")
         if not project: raise HTTPException(503,"Vertex project ID missing")
         try:
             creds,_=google_auth_default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
